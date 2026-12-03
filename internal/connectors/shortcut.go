@@ -150,6 +150,10 @@ func (s *Shortcut) get(ctx context.Context, token, path string, out any) error {
 }
 
 func (s *Shortcut) headers(token string) map[string]string {
+	// An OAuth grant arrives as "Bearer <token>"; an API token as itself.
+	if strings.HasPrefix(token, "Bearer ") {
+		return map[string]string{"Authorization": token, "Content-Type": "application/json"}
+	}
 	return map[string]string{"Shortcut-Token": token, "Content-Type": "application/json"}
 }
 

@@ -117,6 +117,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	get("/api/oauth/github/status", s.githubLoginStatus)
 	get("/api/oauth/notion/redirect-uri", s.notionRedirectURI)
 	get("/oauth/notion/callback", s.notionCallback)
+	get("/oauth/shortcut/callback", s.shortcutCallback)
 
 	post("/api/select", s.selectWS)
 	post("/api/settings", s.settings)
@@ -127,6 +128,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/item/action", s.itemAction)
 	post("/api/oauth/github/start", s.githubLoginStart)
 	post("/api/oauth/notion/start", s.notionLoginStart)
+	post("/api/oauth/shortcut/start", s.shortcutLoginStart)
 	post("/api/workstreams", s.saveWorkstream)
 	post("/api/workstreams/delete", s.deleteWorkstream)
 	post("/api/sync", s.sync)

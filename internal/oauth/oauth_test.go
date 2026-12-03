@@ -2,6 +2,8 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -164,5 +166,29 @@ func TestNeedsRefresh(t *testing.T) {
 	}
 	if (Token{Expiry: now.Add(-time.Minute)}).NeedsRefresh(now) {
 		t.Fatal("nothing to refresh with")
+	}
+}
+
+func TestVerifier(t *testing.T) {
+	v, c := Verifier()
+	sum := sha256.Sum256([]byte(v))
+	if len(v) < 43 || c != base64.RawURLEncoding.EncodeToString(sum[:]) {
+		t.Fatalf("verifier %q challenge %q", v, c)
+	}
+	if v2, _ := Verifier(); v2 == v {
+		t.Fatal("verifiers must differ")
+	}
+}
+
+func TestShortcutRefreshReauth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	defer srv.Close()
+	c := NewClient()
+	c.ShortcutBase = srv.URL
+	if _, err := c.RefreshShortcut(context.Background(), Token{ClientID: "x", Access: "a", Refresh: "r"}); !errors.Is(err, ErrReauth) {
+		t.Fatalf("want ErrReauth, got %v", err)
 	}
 }

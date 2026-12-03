@@ -261,7 +261,7 @@ func (s *Server) LANHandler() http.Handler {
 			s.login(w, r)
 			return
 		case r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/static/"):
-		case r.URL.Path == "/oauth/notion/callback" && r.Method == http.MethodGet:
+		case (r.URL.Path == "/oauth/notion/callback" || r.URL.Path == "/oauth/shortcut/callback") && r.Method == http.MethodGet:
 			// Authorised by its single-use state, not the cookie (see notionCallback).
 		case !s.lan.valid(r):
 			if strings.HasPrefix(r.URL.Path, "/api/") {
