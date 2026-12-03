@@ -21,7 +21,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -251,7 +250,7 @@ func (s *Server) LANHandler() http.Handler {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		switch {
@@ -303,10 +302,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && stored != "" {
 		ip := clientIP(r)
 		// Same-origin only (no login CSRF).
-		o := r.Header.Get("Origin")
-		u, err := url.Parse(o)
 		switch {
-		case o == "" || err != nil || u.Host != r.Host:
+		case !s.sameOrigin(r):
 			data.Error = "Sign-in refused: cross-site request."
 		case s.lan.throttled(ip):
 			data.Error = "Too many attempts. Try again in 15 minutes."

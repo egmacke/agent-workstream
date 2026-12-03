@@ -169,19 +169,33 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// sameOrigin reports whether a request was sent by a page of this
+// dashboard. Browsers mark that with Sec-Fetch-Site; without it (older
+// browsers, scripts) the Origin header must name this host. Origin alone
+// is not enough in browsers: some send "null" on same-origin posts.
+func (s *Server) sameOrigin(r *http.Request) bool {
+	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" {
+		return sfs == "same-origin"
+	}
+	o := r.Header.Get("Origin")
+	u, err := url.Parse(o)
+	if o == "" || err != nil || u.Host != r.Host || !s.hostOK(r, u.Host) {
+		return false
+	}
+	return !isLAN(r) || u.Scheme == "https"
 }
 
 // write protects browser writes: same-origin Origin header plus a custom
 // header (forces a CORS preflight that is never granted cross-origin).
 func (s *Server) write(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		o := r.Header.Get("Origin")
-		u, err := url.Parse(o)
-		if o == "" || err != nil || u.Host != r.Host || !s.hostOK(r, u.Host) || (isLAN(r) && u.Scheme != "https") {
+		if !s.sameOrigin(r) {
 			http.Error(w, "cross-origin write refused", http.StatusForbidden)
 			return
 		}

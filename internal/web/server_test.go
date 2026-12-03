@@ -55,6 +55,8 @@ func TestGuards(t *testing.T) {
 		{"write no origin", "POST", "127.0.0.1:7788", "/api/select", "", ok, 403},
 		{"write cross origin", "POST", "127.0.0.1:7788", "/api/select", "http://evil.example", ok, 403},
 		{"write no header", "POST", "127.0.0.1:7788", "/api/select", "http://127.0.0.1:7788", nil, 403},
+		{"browser write, Origin null", "POST", "127.0.0.1:7788", "/api/select", "null", map[string]string{"X-Agent-Tracker": "1", "Sec-Fetch-Site": "same-origin"}, 200},
+		{"browser write cross-site", "POST", "127.0.0.1:7788", "/api/select", "http://127.0.0.1:7788", map[string]string{"X-Agent-Tracker": "1", "Sec-Fetch-Site": "cross-site"}, 403},
 		{"provider write cross origin", "POST", "127.0.0.1:7788", "/api/item/action", "http://evil.example", ok, 403},
 		{"provider write no header", "POST", "127.0.0.1:7788", "/api/item/action", "http://127.0.0.1:7788", nil, 403},
 		{"setup cross origin", "POST", "127.0.0.1:7788", "/api/setup", "http://evil.example", ok, 403},
