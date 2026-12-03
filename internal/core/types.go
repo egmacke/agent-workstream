@@ -281,7 +281,23 @@ type Environment struct {
 	Profile string   `json:"profile"` // CLAUDE_CONFIG_DIR; empty = default ~/.claude
 	Roots   []string `json:"roots"`   // allowed checkout roots
 	Enabled bool     `json:"enabled"`
-	Kind    string   `json:"kind"` // local | ssh (opt-in, future)
+	Kind    string   `json:"kind"` // local | ssh
+	// SSH is set for Kind "ssh": the host runs `agent-tracker node`, reached
+	// over an SSH connection (all traffic encrypted and authenticated by SSH).
+	SSH *SSHTarget `json:"ssh,omitempty"`
+}
+
+// SSHTarget describes how to reach a remote host. Anything beyond these
+// fields belongs in ~/.ssh/config under a Host alias.
+type SSHTarget struct {
+	Host          string `json:"host"`                      // destination or ~/.ssh/config alias
+	User          string `json:"user,omitempty"`            // optional login name
+	Port          int    `json:"port,omitempty"`            // optional port
+	IdentityFile  string `json:"identity_file,omitempty"`   // optional private key path on this machine
+	ProxyJump     string `json:"proxy_jump,omitempty"`      // optional jump host(s): [user@]host[:port][,...]
+	HostKeyPolicy string `json:"host_key_policy,omitempty"` // strict (default: host must be in known_hosts) | accept-new
+	Command       string `json:"command,omitempty"`         // remote agent-tracker path (default ~/.local/bin/agent-tracker)
+	HookPort      int    `json:"hook_port,omitempty"`       // >0: node relays Claude hooks received on the remote's 127.0.0.1:<port>
 }
 
 // Identity maps a person across providers.

@@ -46,6 +46,8 @@ type HistoryEntry struct {
 	Cwd          string `json:"cwd"`
 	GitBranch    string `json:"gitBranch"`
 	CustomTitle  string `json:"customTitle"`
+	// Git is filled in by `agent-tracker node` for sessions on a remote host.
+	Git *GitInfo `json:"git,omitempty"`
 }
 
 // Bridge manages the on-demand Node child process that hosts SDK sessions.

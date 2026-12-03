@@ -94,6 +94,10 @@ func (s *Server) Handler() http.Handler {
 	post("/api/sessions/close", s.sessionClose)
 	post("/api/sessions/decide", s.sessionDecide)
 	post("/api/sessions/clear-content", s.clearContent)
+	post("/api/environments", s.saveEnvironment)
+	post("/api/environments/delete", s.deleteEnvironment)
+	post("/api/environments/test", s.testEnvironment)
+	post("/api/environments/hooks", s.environmentHooks)
 	post("/api/hooks/install", s.hooksInstall)
 	post("/api/hooks/uninstall", s.hooksUninstall)
 	post("/api/demo/fail", s.demoFail)
@@ -320,15 +324,9 @@ func (s *Server) saveWorkspace(w http.ResponseWriter, r *http.Request) {
 		fail(w, errors.New("workspace id must be lowercase letters, digits, - or _"))
 		return
 	}
-	for i := range ws.Environments {
-		e := &ws.Environments[i]
-		if e.Kind == "" {
-			e.Kind = "local"
-		}
-		if e.Kind != "local" && e.Enabled {
-			fail(w, errors.New("only local environments can be enabled in this release; remote hosts enrol by sending hooks"))
-			return
-		}
+	if err := s.validateEnvs(ws); err != nil {
+		fail(w, err)
+		return
 	}
 	if err := s.App.Store.SaveWorkspace(ws); err != nil {
 		fail(w, err)
@@ -337,6 +335,160 @@ func (s *Server) saveWorkspace(w http.ResponseWriter, r *http.Request) {
 	s.App.Store.Audit("workspace.save", ws.ID)
 	s.App.Changed()
 	writeJSON(w, 200, ws)
+}
+
+// validateEnvs checks environment kinds, ids and SSH targets, and that an
+// environment id is not used by another workspace.
+func (s *Server) validateEnvs(ws core.Workspace) error {
+	owner := map[string]string{}
+	wss, _ := s.App.Store.Workspaces()
+	for _, o := range wss {
+		if o.ID == ws.ID {
+			continue
+		}
+		for _, e := range o.Environments {
+			owner[e.ID] = o.ID
+		}
+	}
+	seen := map[string]bool{}
+	for i := range ws.Environments {
+		e := &ws.Environments[i]
+		if e.Kind == "" {
+			e.Kind = "local"
+		}
+		if !validID(e.ID) {
+			return fmt.Errorf("environment id %q: lowercase letters, digits, - or _", e.ID)
+		}
+		if seen[e.ID] {
+			return fmt.Errorf("environment id %q is used twice", e.ID)
+		}
+		seen[e.ID] = true
+		switch e.Kind {
+		case "local":
+			e.SSH = nil
+		case "ssh":
+			if o := owner[e.ID]; o != "" {
+				return fmt.Errorf("environment id %q already belongs to workspace %q", e.ID, o)
+			}
+			if err := claude.ValidateSSH(e.SSH); err != nil {
+				return err
+			}
+			if e.Enabled && len(e.Roots) == 0 {
+				return fmt.Errorf("environment %q: list at least one allowed root on the host", e.ID)
+			}
+			if e.Host == "" || e.Host == "local" {
+				e.Host = e.SSH.Host
+			}
+		default:
+			return fmt.Errorf("environment kind %q is not supported", e.Kind)
+		}
+	}
+	return nil
+}
+
+// saveEnvironment adds or replaces one environment in a workspace.
+func (s *Server) saveEnvironment(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Workspace   string           `json:"workspace"`
+		Environment core.Environment `json:"environment"`
+	}
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	ws, ok := s.App.Store.Workspace(b.Workspace)
+	if !ok {
+		fail(w, errors.New("unknown workspace"))
+		return
+	}
+	replaced := false
+	for i, e := range ws.Environments {
+		if e.ID == b.Environment.ID {
+			ws.Environments[i], replaced = b.Environment, true
+		}
+	}
+	if !replaced {
+		ws.Environments = append(ws.Environments, b.Environment)
+	}
+	if err := s.validateEnvs(ws); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.App.Store.SaveWorkspace(ws); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Store.Audit("environment.save", ws.ID+"/"+b.Environment.ID)
+	s.App.Changed()
+	go s.App.Claude.Refresh(context.Background())
+	for _, e := range ws.Environments {
+		if e.ID == b.Environment.ID {
+			writeJSON(w, 200, e)
+			return
+		}
+	}
+}
+
+func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Workspace, ID string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	ws, ok := s.App.Store.Workspace(b.Workspace)
+	if !ok {
+		fail(w, errors.New("unknown workspace"))
+		return
+	}
+	var keep []core.Environment
+	for _, e := range ws.Environments {
+		if e.ID != b.ID {
+			keep = append(keep, e)
+		}
+	}
+	ws.Environments = keep
+	if err := s.App.Store.SaveWorkspace(ws); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Store.Audit("environment.delete", ws.ID+"/"+b.ID)
+	s.App.Changed()
+	go s.App.Claude.Refresh(context.Background())
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) testEnvironment(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	st, err := s.App.Claude.TestRemote(ctx, b.ID)
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"error": err.Error(), "status": st})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"status": st})
+}
+
+func (s *Server) environmentHooks(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID, Op string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	res, err := s.App.Claude.RemoteHooks(ctx, b.ID, b.Op)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(res)
 }
 
 func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {

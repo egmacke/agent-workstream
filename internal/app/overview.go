@@ -527,6 +527,9 @@ func (d *dataset) sessionWorkspace(s core.Session, linked []Ref) string {
 }
 
 func (a *App) envReach(s core.Session) string {
+	if r := a.Claude.RemoteReach(s); r != "" {
+		return r
+	}
 	switch {
 	case s.Provider == "demo" || s.Provider == "demo-stale":
 		return "demo"

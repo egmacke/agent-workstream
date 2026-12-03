@@ -13,9 +13,9 @@ import (
 // GitInfo identifies a checkout without spawning git: repository identity
 // (from the origin remote), worktree root and current branch.
 type GitInfo struct {
-	Repo     string // owner/name from origin, or the common dir path
-	Worktree string // checkout root
-	Branch   string
+	Repo     string `json:"repo,omitempty"`     // owner/name from origin, or the common dir path
+	Worktree string `json:"worktree,omitempty"` // checkout root
+	Branch   string `json:"branch,omitempty"`
 }
 
 type gitCache struct {

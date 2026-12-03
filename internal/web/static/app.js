@@ -555,7 +555,7 @@ const splitLines = (s) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
 
 async function openSettings(tab = 'workspaces') {
   S.boot = await api('/api/bootstrap');
-  const tabs = [['workspaces', 'Workspaces'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
+  const tabs = [['workspaces', 'Workspaces'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['remote', 'Remote'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
   openModal('Settings', `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div><div id="settings-body"></div>`);
   renderSettingsTab(tab);
 }
@@ -566,7 +566,7 @@ async function renderSettingsTab(tab) {
   if (tab === 'workspaces') {
     const wsSel = S.settingsWS || S.boot.workspaces[0]?.id || '';
     const w = S.boot.workspaces.find((x) => x.id === wsSel) || { id: '', name: '', shortcut: {}, github: {}, notion: { sources: [] }, environments: [], identities: [], secrets: {} };
-    const env = (w.environments || [])[0] || { id: 'local', host: 'local', kind: 'local', roots: [], enabled: true };
+    const env = (w.environments || []).find((e) => (e.kind || 'local') === 'local') || { id: 'local', host: 'local', kind: 'local', roots: [], enabled: true };
     const me = (w.identities || []).find((i) => i.me) || {};
     const src = w.notion?.sources || [];
     el.innerHTML = `<div class="line"><label for="ws-pick">Workspace</label> <select id="ws-pick">${S.boot.workspaces.map((x) => `<option value="${esc(x.id)}" ${x.id === w.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="">+ New workspace</option></select>
@@ -603,7 +603,7 @@ async function renderSettingsTab(tab) {
           <label for="f-env-profile">Claude profile (CLAUDE_CONFIG_DIR; blank = ~/.claude)</label><input type="text" id="f-env-profile" class="mono" value="${esc(env.profile || '')}">
           <label for="f-env-roots">Allowed checkout roots</label><textarea id="f-env-roots" class="mono">${esc(lines(env.roots))}</textarea>
           <label for="f-env-en">Enabled</label><input type="checkbox" id="f-env-en" ${env.enabled ? 'checked' : ''}>
-          <p class="full faint">Additional hosts are opt-in: enrol them by installing this dashboard's hooks there with an SSH tunnel to this loopback port. They are observed, never controlled.</p>
+          <p class="full faint">Remote hosts are added under Settings → Remote, as SSH environments.</p>
         </div></fieldset>
         <fieldset class="full"><legend>Identities</legend><div class="form">
           <label for="f-me-sc">My Shortcut mention name</label><input type="text" id="f-me-sc" class="mono" value="${esc(me.shortcut || '')}">
@@ -655,6 +655,8 @@ async function renderSettingsTab(tab) {
     };
     $('#cl-unhooks') && ($('#cl-unhooks').onclick = async () => { await api('/api/hooks/uninstall', {}); await reboot(); renderSettingsTab('claude'); });
     $('#cl-clear').onclick = async () => { if (!confirm('Delete cached transcripts, last outputs and decided request inputs?')) return; await api('/api/sessions/clear-content', {}); toast('Cleared cached session content'); };
+  } else if (tab === 'remote') {
+    renderRemoteTab(el);
   } else if (tab === 'diag') {
     const d = await api('/api/diagnostics');
     el.innerHTML = `<pre class="mono">${esc(JSON.stringify(d, null, 2))}</pre>`;
@@ -663,6 +665,109 @@ async function renderSettingsTab(tab) {
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['Alt+↑ / Alt+↓', 'Reorder queue item'], ['p', 'Pin / unpin queue item'], ['d', 'Defer queue item one week'], ['r', 'Refresh all sources'],
       ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
+}
+
+// ---------------------------------------------------------------- remote hosts
+function sshEnvs() {
+  const out = [];
+  for (const w of S.boot.workspaces) for (const e of w.environments || []) if (e.kind === 'ssh') out.push({ ...e, ws: w.id, wsName: w.name });
+  return out;
+}
+
+function remoteStatus(envID) {
+  return ((S.boot.capabilities || {}).remotes || []).find((r) => r.kind === 'ssh' && r.env === envID);
+}
+
+function remoteBadge(st, enabled) {
+  if (!enabled) return '<span class="st idle">disabled</span>';
+  if (!st) return '<span class="st idle">not connected yet</span>';
+  if (st.connected) return '<span class="st ok">connected</span>';
+  return `<span class="st bad">unreachable</span> <span class="faint">${esc(st.error || '')}</span>`;
+}
+
+function renderRemoteTab(el) {
+  const envs = sshEnvs();
+  const editing = envs.find((e) => e.id === S.editEnv) || null;
+  const e = editing || { id: '', ws: S.boot.workspaces.find((w) => !w.demo)?.id || S.boot.workspaces[0]?.id || '', enabled: true, kind: 'ssh', roots: [], ssh: { host: '', host_key_policy: 'strict', hook_port: 7789 } };
+  const t = e.ssh || {};
+  const rows = envs.map((x) => {
+    const st = remoteStatus(x.id);
+    const h = st?.hello;
+    return `<div class="card"><div class="line"><strong class="mono">${esc(x.id)}</strong> ${remoteBadge(st, x.enabled)} <span class="faint">workspace ${esc(x.wsName)}</span></div>
+      <dl class="kv"><dt>Target</dt><dd class="mono">${esc(st?.target || x.ssh?.host || '')}</dd>
+      ${h ? `<dt>Host</dt><dd class="mono">${esc(h.host)} · ${esc(h.os)}/${esc(h.arch)} · agent-tracker ${esc(h.version)}</dd>
+      <dt>Claude</dt><dd>${esc(h.claude_version || 'not found')} · agents --json ${h.agents_json ? 'yes' : 'no: ' + esc(h.agents_error || '')}</dd>
+      <dt>Control</dt><dd>${h.bridge ? 'Agent SDK bridge installed: sessions can be started and controlled' : 'no bridge: ' + esc(h.bridge_reason || '') + ' (discovery only)'}</dd>
+      <dt>Hook relay</dt><dd>${h.hook_listen ? 'listening on the host at ' + esc(h.hook_listen) : esc(h.hook_error || 'off')}</dd>
+      ${(h.roots || []).length ? `<dt>Host-side roots</dt><dd class="mono">${esc(h.roots.join(', '))}</dd>` : ''}` : ''}
+      <dt>Allowed roots</dt><dd class="mono">${esc((x.roots || []).join(', '))}</dd>
+      ${st?.last_ok ? `<dt>Last contact</dt><dd>${esc(ago(st.last_ok))}</dd>` : ''}</dl>
+      <div class="line"><button class="btn" data-env-test="${esc(x.id)}">Test connection</button>
+        <button class="btn" data-env-hooks="install" data-env="${esc(x.id)}">Install hooks on host</button>
+        <button class="btn" data-env-hooks="uninstall" data-env="${esc(x.id)}">Remove hooks</button>
+        <button class="btn" data-env-edit="${esc(x.id)}">Edit</button>
+        <button class="btn danger" data-env-del="${esc(x.id)}" data-env-ws="${esc(x.ws)}">Remove</button></div></div>`;
+  }).join('');
+  el.innerHTML = `<h3>SSH hosts</h3>
+    <p class="faint">The dashboard runs <code>agent-tracker node</code> on the host through your <code>ssh</code> client: traffic is encrypted and authenticated by SSH, the host key must already be known (unless you choose accept-new), and agent and port forwarding stay off. ~/.ssh/config aliases, keys and ProxyJump apply. The node runs a fixed set of operations, not a shell. Install it with <code>agent-tracker remote setup &lt;host&gt;</code>.</p>
+    ${rows || '<p class="faint">No SSH hosts yet.</p>'}
+    <h3>${editing ? 'Edit ' + esc(e.id) : 'Add an SSH host'}</h3>
+    <form id="env-form" class="form">
+      <label for="e-ws">Workspace</label><select id="e-ws" ${editing ? 'disabled' : ''}>${S.boot.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === e.ws ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+      <label for="e-id">Environment id</label><input type="text" id="e-id" class="mono" value="${esc(e.id)}" ${editing ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
+      <label for="e-host">SSH host or ~/.ssh/config alias</label><input type="text" id="e-host" class="mono" value="${esc(t.host || '')}" required>
+      <label for="e-user">User (optional)</label><input type="text" id="e-user" class="mono" value="${esc(t.user || '')}">
+      <label for="e-port">Port (optional)</label><input type="text" id="e-port" class="mono" value="${esc(t.port || '')}" inputmode="numeric">
+      <label for="e-key">Identity file (optional)</label><input type="text" id="e-key" class="mono" value="${esc(t.identity_file || '')}" placeholder="~/.ssh/id_agent_tracker">
+      <label for="e-jump">ProxyJump (optional)</label><input type="text" id="e-jump" class="mono" value="${esc(t.proxy_jump || '')}" placeholder="user@bastion:22">
+      <label for="e-hk">Host key</label><select id="e-hk"><option value="strict" ${t.host_key_policy !== 'accept-new' ? 'selected' : ''}>must already be in known_hosts</option><option value="accept-new" ${t.host_key_policy === 'accept-new' ? 'selected' : ''}>accept on first connection, then pin</option></select>
+      <label for="e-cmd">agent-tracker on the host</label><input type="text" id="e-cmd" class="mono" value="${esc(t.command || '')}" placeholder="~/.local/bin/agent-tracker">
+      <label for="e-hookport">Hook relay port on the host (0 = off)</label><input type="text" id="e-hookport" class="mono" value="${esc(t.hook_port ?? 0)}" inputmode="numeric">
+      <label for="e-profile">Claude profile on the host (blank = ~/.claude)</label><input type="text" id="e-profile" class="mono" value="${esc(e.profile || '')}">
+      <label for="e-roots">Allowed checkout roots on the host</label><textarea id="e-roots" class="mono" required>${esc(lines(e.roots))}</textarea>
+      <label for="e-en">Enabled</label><input type="checkbox" id="e-en" ${e.enabled ? 'checked' : ''}>
+      <div class="full line"><button class="btn primary" type="submit">${editing ? 'Save' : 'Add host'}</button>${editing ? ' <button class="btn" type="button" id="env-cancel">Cancel</button>' : ''}</div>
+    </form>
+    <p class="faint">Least privilege: give the dashboard its own key and restrict it on the host in <code>~/.ssh/authorized_keys</code>, for example <code class="mono">restrict,command="~/.local/bin/agent-tracker node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA…</code>. The service has no ssh-agent by default; use a dedicated key or set SSH_AUTH_SOCK in its env file.</p>
+    <div id="peers-section"></div>`;
+  $('#env-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const v = (id) => $('#' + id).value.trim();
+    const env = { ...(editing || {}), id: v('e-id'), kind: 'ssh', host: v('e-host'), profile: v('e-profile'), roots: splitLines(v('e-roots')), enabled: $('#e-en').checked,
+      ssh: { host: v('e-host'), user: v('e-user'), port: parseInt(v('e-port'), 10) || 0, identity_file: v('e-key'), proxy_jump: v('e-jump'), host_key_policy: v('e-hk'), command: v('e-cmd'), hook_port: parseInt(v('e-hookport'), 10) || 0 } };
+    delete env.ws; delete env.wsName;
+    try {
+      await api('/api/environments', { workspace: editing ? editing.ws : v('e-ws'), environment: env });
+      toast('Saved. Connecting…');
+      S.editEnv = '';
+      await reboot();
+      renderSettingsTab('remote');
+    } catch (err) { toast(err.message, true); }
+  };
+  $('#env-cancel') && ($('#env-cancel').onclick = () => { S.editEnv = ''; renderSettingsTab('remote'); });
+  $$('[data-env-edit]', el).forEach((b) => { b.onclick = () => { S.editEnv = b.dataset.envEdit; renderSettingsTab('remote'); }; });
+  $$('[data-env-del]', el).forEach((b) => {
+    b.onclick = async (ev) => {
+      ev.stopPropagation();
+      if (!confirm(`Remove SSH host “${b.dataset.envDel}”? Sessions the dashboard started there are stopped.`)) return;
+      try { await api('/api/environments/delete', { workspace: b.dataset.envWs, id: b.dataset.envDel }); await reboot(); renderSettingsTab('remote'); } catch (err) { toast(err.message, true); }
+    };
+  });
+  $$('[data-env-test]', el).forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Connecting…';
+      try { const r = await api('/api/environments/test', { id: b.dataset.envTest }); toast('Connected to ' + (r.status.host || r.status.target)); } catch (err) { toast(err.message, true); }
+      await reboot(); renderSettingsTab('remote');
+    };
+  });
+  $$('[data-env-hooks]', el).forEach((b) => {
+    b.onclick = async () => {
+      const install = b.dataset.envHooks === 'install';
+      if (install && !confirm('Add agent-tracker http hooks to Claude settings on the host? They post to the node on the host\'s loopback, which relays them here over SSH. A backup is written first.')) return;
+      try { const r = await api('/api/environments/hooks', { id: b.dataset.env, op: b.dataset.envHooks }); toast((install ? 'Hooks installed in ' : 'Hooks removed from ') + r.path); } catch (err) { toast(err.message, true); }
+    };
+  });
+  if (typeof renderPeers === 'function') renderPeers($('#peers-section'));
 }
 
 function streamForm(s) {
@@ -693,7 +798,9 @@ async function saveWorkspace(prev) {
     active_values: (p[8] || '').split(';').map((x) => x.trim()).filter(Boolean), next_values: (p[9] || '').split(';').map((x) => x.trim()).filter(Boolean),
   }));
   const envs = [...(prev.environments || [])];
-  envs[0] = { ...(envs[0] || {}), id: v('f-env-id') || 'local', host: envs[0]?.host || 'local', kind: 'local', profile: v('f-env-profile'), roots: splitLines(v('f-env-roots')), enabled: c('f-env-en') };
+  let li = envs.findIndex((e) => (e.kind || 'local') === 'local');
+  if (li < 0) { envs.unshift({}); li = 0; }
+  envs[li] = { ...envs[li], id: v('f-env-id') || 'local', host: envs[li].host || 'local', kind: 'local', profile: v('f-env-profile'), roots: splitLines(v('f-env-roots')), enabled: c('f-env-en') };
   const ws = {
     ...prev, id: v('f-id'), name: v('f-name') || v('f-id'), sync_minutes: Math.max(1, parseInt(v('f-sync'), 10) || 5),
     shortcut: { ...prev.shortcut, enabled: c('f-sc-en'), owner: v('f-sc-owner'), workflow: v('f-sc-wf'), ready_states: splitLines(v('f-sc-ready')), active_states: splitLines(v('f-sc-active')), epic_states: splitLines(v('f-sc-epic')), include_team: c('f-sc-team') },
@@ -729,7 +836,7 @@ function openNewSession(opts = {}) {
   const env0 = envs.find((e) => e.ws === (S.ws === 'all' ? envs[0]?.ws : S.ws)) || envs[0];
   openModal(opts.resume ? 'Resume Claude session' : 'New Claude session', `
     <form id="ns-form" class="form">
-      <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${esc(e.id)} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
+      <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${esc(e.id)}${e.kind === 'ssh' ? ' (ssh ' + esc(e.ssh?.host || '') + ')' : ''} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
       <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}" required>
       ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}
       <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>
