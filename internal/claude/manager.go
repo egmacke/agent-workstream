@@ -337,9 +337,11 @@ func (m *Manager) Run(ctx context.Context) {
 			}
 			next = time.Now().Add(every)
 		}
+		m.persistNodeStates()
 		select {
 		case <-ctx.Done():
 			m.bridge.Stop()
+			m.persistNodeStates()
 			m.mu.Lock()
 			for id, r := range m.runners {
 				r.Close()
@@ -359,6 +361,11 @@ func (m *Manager) cleanupOrphans() {
 	now := time.Now()
 	for _, s := range sessions {
 		if s.Provider != "bridge" || !s.Controllable && s.Kind != "app" {
+			continue
+		}
+		if strings.HasPrefix(s.ID, "ssh:") {
+			// A persistent node may still run it: re-attached (or ended)
+			// when the host is reached.
 			continue
 		}
 		if strings.Contains(s.ID, ":starting-") {
@@ -536,9 +543,13 @@ func (m *Manager) runner(env core.Environment) *sshRunner {
 		go r.Close()
 	}
 	id := env.ID
+	ns := m.loadNodeState(id)
 	r := &sshRunner{envID: id, target: *env.SSH, sig: sig, sshPath: m.cfg.SSHPath, token: m.relayToken(id), log: m.log,
+		instance: ns.Instance, lastSeq: ns.Seq,
 		onEvent: func(ev BridgeEvent) { m.onBridgeEvent(id, ev) },
 		onHook:  func(ev HookEvent, rc string, g *GitInfo) { m.relayHook(id, ev, rc, g) }}
+	r.onUp = func(prev string, h NodeHello) { m.remoteUp(id, r, prev, h) }
+	r.onDown = func() { m.Notify() }
 	m.runners[id] = r
 	return r
 }
@@ -911,8 +922,19 @@ func (m *Manager) Decorate(s *core.Session, now time.Time) {
 		}
 		return
 	}
-	if _, ok := m.controlled[s.ID]; ok && m.bridgeAliveLocked(s.ID) {
-		s.Live, s.Confidence, s.Controllable = true, core.Confirmed, true
+	if key, ok := m.controlled[s.ID]; ok {
+		if m.bridgeAliveLocked(s.ID) {
+			s.Live, s.Confidence, s.Controllable = true, core.Confirmed, true
+			return
+		}
+		if why := m.remoteControlReasonLocked(key); why != "" {
+			s.Live, s.Confidence, s.Controllable, s.ControlReason = false, core.Stale, false, why
+			return
+		}
+	}
+	if strings.HasPrefix(s.ID, "ssh:") && s.Provider == "bridge" && s.Kind == "app" {
+		s.Live, s.Confidence, s.Controllable = false, core.Stale, false
+		s.ControlReason = "Waiting to reach the host to re-attach to this session."
 		return
 	}
 	if s.Controllable && s.Provider != "demo" {

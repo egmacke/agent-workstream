@@ -26,14 +26,22 @@ import (
 // over SSH. It speaks newline-delimited JSON on stdin/stdout and offers a
 // fixed set of operations: no general command execution.
 //
-//	in : {id, op:"hello", hook_token?}
+//	in : {id, op:"hello", hook_token?, since?, instance?}
 //	     {id, op:"agents", profile?}              claude agents --json --all, with git info
 //	     {id, op:"checkdir", cwd, roots}          directory exists and is inside roots
 //	     {id, op:"hooks_install"|"hooks_uninstall"|"hooks_status", profile?}
 //	     {op:"bridge", cmd, profile?, roots?}     Agent SDK bridge command (see bridge.mjs)
 //	out: {id, ok, error?, result?}                reply to a request with an id
-//	     {bridge: <bridge event>}                 events from SDK sessions on this host
-//	     {hook: <hook event>, rc, git}            hooks relayed from this host's loopback
+//	     {seq, bridge: <bridge event>}            events from SDK sessions on this host
+//	     {seq, hook: <hook event>, rc, git}       hooks relayed from this host's loopback
+//
+// Events are numbered and kept in a bounded buffer. In persistent mode
+// (the default) one long-lived node per user and configuration holds the
+// SDK sessions and the hook relay, and each SSH connection only attaches
+// to it through a private unix socket: when the connection drops, the
+// sessions keep running, and the next hello with the last seq it saw gets
+// the missed events replayed. A changed instance id tells the dashboard
+// the node (and so its sessions) restarted, e.g. after a reboot.
 
 // NodeConfig configures the remote helper.
 type NodeConfig struct {
@@ -55,6 +63,11 @@ type NodeHello struct {
 	ClaudePath    string   `json:"claude_path"`
 	ClaudeVersion string   `json:"claude_version"`
 	AgentsJSON    bool     `json:"agents_json"`
+	Instance      string   `json:"instance,omitempty"`   // changes when the node restarts
+	Persistent    bool     `json:"persistent,omitempty"` // sessions survive a dropped connection
+	Seq           uint64   `json:"seq,omitempty"`        // last event number
+	Gap           bool     `json:"gap,omitempty"`        // some events since the given seq were dropped
+	Hosted        []Hosted `json:"hosted,omitempty"`     // SDK sessions this node runs now
 	AgentsError   string   `json:"agents_error,omitempty"`
 	Bridge        bool     `json:"bridge"`
 	BridgeReason  string   `json:"bridge_reason,omitempty"`
@@ -63,7 +76,17 @@ type NodeHello struct {
 	HookError     string   `json:"hook_error,omitempty"`
 }
 
+// Hosted is an SDK session run by a node.
+type Hosted struct {
+	Key       string `json:"key"`
+	SessionID string `json:"session_id,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
+	State     string `json:"state,omitempty"`
+}
+
 type nodeReq struct {
+	Since     uint64         `json:"since"`
+	Instance  string         `json:"instance"`
 	ID        string         `json:"id"`
 	Op        string         `json:"op"`
 	Profile   string         `json:"profile"`
@@ -82,40 +105,77 @@ type nodeResp struct {
 
 type nodeMsg struct {
 	nodeResp
+	Seq    uint64       `json:"seq,omitempty"`
 	Bridge *BridgeEvent `json:"bridge,omitempty"`
 	Hook   *HookEvent   `json:"hook,omitempty"`
 	RC     string       `json:"rc,omitempty"`
 	Git    *GitInfo     `json:"git,omitempty"`
 }
 
+// Event buffer bounds: enough for minutes of busy sessions; a dashboard
+// that was away longer gets Gap and re-reads state.
+const (
+	ringMax      = 20000
+	ringMaxBytes = 32 << 20
+)
+
 type node struct {
-	cfg    NodeConfig
-	bridge *Bridge
-	outMu  sync.Mutex
-	out    io.Writer
+	cfg        NodeConfig
+	bridge     *Bridge
+	instance   string
+	persistent bool
+
+	outMu     sync.Mutex // orders writes: replies, replay and live events
+	seq       uint64
+	ring      []ringEntry
+	ringBytes int
+	client    *nodeClient // attached dashboard (after its hello), or nil
+	detached  time.Time   // when the last client left (zero while attached)
 
 	mu       sync.Mutex
-	hosted   map[string]bool
+	hosted   map[string]*Hosted
 	token    string
 	hookAddr string
 	hookErr  string
 }
 
-// RunNode serves one dashboard connection until in reaches EOF or ctx ends.
-func RunNode(ctx context.Context, cfg NodeConfig, in io.Reader, out io.Writer) error {
+type ringEntry struct {
+	seq uint64
+	b   []byte
+}
+
+// nodeClient is one dashboard connection.
+type nodeClient struct {
+	w    io.Writer
+	stop func() // ends the connection (a newer dashboard took over)
+	mu   sync.Mutex
+	dead bool
+}
+
+func (c *nodeClient) write(b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dead {
+		return
+	}
+	if _, err := c.w.Write(b); err != nil {
+		c.dead = true
+	}
+}
+
+func newNode(cfg NodeConfig, persistent bool) *node {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	n := &node{cfg: cfg, out: out, hosted: map[string]bool{}}
+	n := &node{cfg: cfg, persistent: persistent, instance: newID(), hosted: map[string]*Hosted{}, detached: time.Now()}
 	n.bridge = &Bridge{Dir: cfg.BridgeDir, NodePath: cfg.NodePath, OnEvent: n.onBridge, Log: cfg.Log}
-	defer n.bridge.Stop()
-	if cfg.HookListen != "" {
-		srv, err := n.listenHooks()
-		if err != nil {
-			n.hookErr = err.Error()
-		} else {
-			defer srv.Close()
-		}
+	return n
+}
+
+// start runs the hook relay and the idle reaper until ctx ends.
+func (n *node) start(ctx context.Context) {
+	if n.cfg.HookListen != "" {
+		go n.keepHookRelay(ctx)
 	}
 	go func() {
 		t := time.NewTicker(30 * time.Second)
@@ -125,13 +185,32 @@ func RunNode(ctx context.Context, cfg NodeConfig, in io.Reader, out io.Writer) e
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				n.mu.Lock()
-				hosted := len(n.hosted)
-				n.mu.Unlock()
-				n.bridge.ReapIfIdle(hosted, 2*time.Minute)
+				n.bridge.ReapIfIdle(n.hostedCount(), 2*time.Minute)
 			}
 		}
 	}()
+}
+
+func (n *node) hostedCount() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.hosted)
+}
+
+// RunNode serves one dashboard connection until in reaches EOF or ctx
+// ends, then stops its sessions (agent-tracker node --no-persist).
+func RunNode(ctx context.Context, cfg NodeConfig, in io.Reader, out io.Writer) error {
+	n := newNode(cfg, false)
+	defer n.bridge.Stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	n.start(ctx)
+	return n.serve(ctx, in, &nodeClient{w: out, stop: func() {}})
+}
+
+// serve reads one connection's requests until EOF.
+func (n *node) serve(ctx context.Context, in io.Reader, c *nodeClient) error {
+	defer n.detach(c)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 8<<20)
 	for sc.Scan() {
@@ -143,41 +222,102 @@ func RunNode(ctx context.Context, cfg NodeConfig, in io.Reader, out io.Writer) e
 			n.handleBridge(r) // in order: a start must reach the bridge before its follow-ups
 			continue
 		}
-		go n.handle(ctx, r)
+		go n.handle(ctx, c, r)
 	}
 	return sc.Err()
 }
 
+func (n *node) detach(c *nodeClient) {
+	n.outMu.Lock()
+	defer n.outMu.Unlock()
+	if n.client == c {
+		n.client, n.detached = nil, time.Now()
+	}
+	c.mu.Lock()
+	c.dead = true
+	c.mu.Unlock()
+}
+
+// attach makes c the dashboard that receives events: it writes the hello
+// reply, replays what c missed and switches over in one step, so no event
+// is lost or reordered. A previous dashboard connection is ended.
+func (n *node) attach(c *nodeClient, id string, h NodeHello, since uint64, instance string) {
+	n.outMu.Lock()
+	defer n.outMu.Unlock()
+	var replay []ringEntry
+	if instance == n.instance {
+		for _, e := range n.ring {
+			if e.seq > since {
+				replay = append(replay, e)
+			}
+		}
+		h.Gap = since < n.seq && (len(n.ring) == 0 || n.ring[0].seq > since+1)
+	} else {
+		replay = n.ring // a new dashboard, or the node restarted: everything kept
+		h.Gap = len(n.ring) > 0 && n.ring[0].seq > 1
+	}
+	h.Seq = n.seq
+	b, _ := json.Marshal(h)
+	out, _ := json.Marshal(nodeMsg{nodeResp: nodeResp{ID: id, OK: true, Result: b}})
+	c.write(append(out, '\n'))
+	for _, e := range replay {
+		c.write(e.b)
+	}
+	if old := n.client; old != nil && old != c {
+		old.mu.Lock()
+		old.dead = true
+		old.mu.Unlock()
+		go old.stop()
+	}
+	n.client, n.detached = c, time.Time{}
+}
+
 // NodeCheck reports this host's capabilities (agent-tracker node --check).
 func NodeCheck(ctx context.Context, cfg NodeConfig) NodeHello {
-	n := &node{cfg: cfg, out: io.Discard, hosted: map[string]bool{}}
+	n := &node{cfg: cfg, hosted: map[string]*Hosted{}}
 	n.bridge = &Bridge{Dir: cfg.BridgeDir, NodePath: cfg.NodePath}
 	return n.hello(ctx)
 }
 
+// send numbers an event, keeps it for replay and passes it to the
+// attached dashboard, if any.
 func (n *node) send(m nodeMsg) {
+	n.outMu.Lock()
+	defer n.outMu.Unlock()
+	n.seq++
+	m.Seq = n.seq
 	b, err := json.Marshal(m)
 	if err != nil {
 		return
 	}
-	n.outMu.Lock()
-	defer n.outMu.Unlock()
-	_, _ = n.out.Write(append(b, '\n'))
+	b = append(b, '\n')
+	n.ring = append(n.ring, ringEntry{seq: n.seq, b: b})
+	n.ringBytes += len(b)
+	for len(n.ring) > ringMax || (n.ringBytes > ringMaxBytes && len(n.ring) > 1) {
+		n.ringBytes -= len(n.ring[0].b)
+		n.ring[0] = ringEntry{}
+		n.ring = n.ring[1:]
+	}
+	if n.client != nil {
+		n.client.write(b)
+	}
 }
 
-func (n *node) reply(id string, v any, err error) {
+func (n *node) reply(c *nodeClient, id string, v any, err error) {
 	if id == "" {
 		return
 	}
+	m := nodeMsg{nodeResp: nodeResp{ID: id, OK: err == nil}}
 	if err != nil {
-		n.send(nodeMsg{nodeResp: nodeResp{ID: id, Error: err.Error()}})
-		return
+		m.Error = err.Error()
+	} else {
+		m.Result, _ = json.Marshal(v)
 	}
-	b, _ := json.Marshal(v)
-	n.send(nodeMsg{nodeResp: nodeResp{ID: id, OK: true, Result: b}})
+	b, _ := json.Marshal(m)
+	c.write(append(b, '\n'))
 }
 
-func (n *node) handle(ctx context.Context, r nodeReq) {
+func (n *node) handle(ctx context.Context, c *nodeClient, r nodeReq) {
 	switch r.Op {
 	case "hello":
 		if r.HookToken != "" {
@@ -185,18 +325,20 @@ func (n *node) handle(ctx context.Context, r nodeReq) {
 			n.token = r.HookToken
 			n.mu.Unlock()
 		}
-		n.reply(r.ID, n.hello(ctx), nil)
+		if r.ID != "" {
+			n.attach(c, r.ID, n.hello(ctx), r.Since, r.Instance)
+		}
 	case "agents":
 		v, err := n.agents(ctx, r.Profile)
-		n.reply(r.ID, v, err)
+		n.reply(c, r.ID, v, err)
 	case "checkdir":
 		g, err := n.checkDir(r.Cwd, r.Roots)
-		n.reply(r.ID, map[string]any{"git": g}, err)
+		n.reply(c, r.ID, map[string]any{"git": g}, err)
 	case "hooks_install", "hooks_uninstall", "hooks_status":
 		v, err := n.hooks(r.Op, r.Profile)
-		n.reply(r.ID, v, err)
+		n.reply(c, r.ID, v, err)
 	default:
-		n.reply(r.ID, nil, fmt.Errorf("unknown op %q", r.Op))
+		n.reply(c, r.ID, nil, fmt.Errorf("unknown op %q", r.Op))
 	}
 }
 
@@ -231,8 +373,12 @@ func (n *node) hello(ctx context.Context) NodeHello {
 		h.AgentsJSON = true
 	}
 	h.Bridge, h.BridgeReason = n.bridge.Available()
+	h.Instance, h.Persistent = n.instance, n.persistent
 	n.mu.Lock()
 	h.HookListen, h.HookError = n.hookAddr, n.hookErr
+	for _, x := range n.hosted {
+		h.Hosted = append(h.Hosted, *x)
+	}
 	n.mu.Unlock()
 	return h
 }
@@ -311,8 +457,9 @@ func (n *node) handleBridge(r nodeReq) {
 		if r.Profile != "" {
 			cmd["env"] = map[string]string{"CLAUDE_CONFIG_DIR": expandHome(r.Profile)}
 		}
+		resume, _ := cmd["resume"].(string)
 		n.mu.Lock()
-		n.hosted[key] = true
+		n.hosted[key] = &Hosted{Key: key, SessionID: resume, Cwd: cwd, State: "starting"}
 		n.mu.Unlock()
 	}
 	if err := n.bridge.Send(cmd); err != nil {
@@ -333,7 +480,18 @@ func (n *node) onBridge(ev BridgeEvent) {
 		n.mu.Unlock()
 	case "bridge_exited":
 		n.mu.Lock()
-		n.hosted = map[string]bool{}
+		n.hosted = map[string]*Hosted{}
+		n.mu.Unlock()
+	default:
+		n.mu.Lock()
+		if h := n.hosted[ev.Key]; h != nil {
+			if ev.SessionID != "" {
+				h.SessionID = ev.SessionID
+			}
+			if ev.State != "" {
+				h.State = ev.State
+			}
+		}
 		n.mu.Unlock()
 	case "list":
 		for i := range ev.Sessions {
@@ -345,6 +503,33 @@ func (n *node) onBridge(ev BridgeEvent) {
 }
 
 // ---- hook relay ----
+
+// keepHookRelay listens for hooks, retrying while the port is taken (an
+// older node may still hold it until it exits).
+func (n *node) keepHookRelay(ctx context.Context) {
+	for {
+		srv, err := n.listenHooks()
+		if err == nil {
+			n.mu.Lock()
+			n.hookErr = ""
+			n.mu.Unlock()
+			<-ctx.Done()
+			_ = srv.Close()
+			return
+		}
+		n.mu.Lock()
+		n.hookErr = err.Error()
+		n.mu.Unlock()
+		if strings.Contains(err.Error(), "refusing") || strings.Contains(err.Error(), "bad --hook-listen") {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
 
 func (n *node) listenHooks() (*http.Server, error) {
 	host, _, err := net.SplitHostPort(n.cfg.HookListen)
@@ -358,8 +543,10 @@ func (n *node) listenHooks() (*http.Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hook relay: %w", err)
 	}
+	n.mu.Lock()
 	n.hookAddr = ln.Addr().String()
 	_, port, _ := net.SplitHostPort(n.hookAddr)
+	n.mu.Unlock()
 	allowed := map[string]bool{"127.0.0.1:" + port: true, "localhost:" + port: true, "[::1]:" + port: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+hookcfg.Marker, func(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -29,6 +30,11 @@ func nodeCmd(args []string) int {
 	roots := fs.String("roots", os.Getenv("AGENT_TRACKER_NODE_ROOTS"), "comma-separated directories this host allows sessions in, on top of the dashboard's own roots (recommended in a forced command)")
 	hook := fs.String("hook-listen", os.Getenv("AGENT_TRACKER_NODE_HOOKS"), "loopback address that receives Claude hooks on this host and relays them to the dashboard, e.g. 127.0.0.1:7789")
 	check := fs.Bool("check", false, "print this host's capabilities as JSON and exit")
+	noPersist := fs.Bool("no-persist", os.Getenv("AGENT_TRACKER_NODE_PERSIST") == "0", "serve only this connection: sessions stop when it drops (default: a per-user node keeps them running and the dashboard re-attaches)")
+	daemon := fs.Bool("daemon", false, "run the persistent node (started automatically)")
+	socket := fs.String("socket", "", "persistent node socket (with --daemon)")
+	idle := fs.Duration("idle-exit", 10*time.Minute, "persistent node: exit after this long with no dashboard and no sessions")
+	limit := fs.Duration("detached-limit", 24*time.Hour, "persistent node: after this long with no dashboard, stop running sessions and exit")
 	_ = fs.Parse(args)
 	p := defaultPaths()
 	cfg := claude.NodeConfig{ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: p["bridge"], Version: version, HookListen: *hook,
@@ -47,6 +53,42 @@ func nodeCmd(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	if *daemon {
+		signal.Ignore(syscall.SIGHUP)
+		cfg.Log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		if *socket == "" {
+			fmt.Fprintln(os.Stderr, "agent-tracker node: --daemon needs --socket")
+			return 2
+		}
+		if err := claude.RunNodeDaemon(ctx, cfg, claude.DaemonConfig{Socket: *socket, IdleExit: *idle, DetachedLimit: *limit}); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-tracker node:", err)
+			return 1
+		}
+		return 0
+	}
+	if !*noPersist {
+		sock, err := claude.NodeSocket(cfg)
+		exe, err2 := os.Executable()
+		if err == nil && err2 == nil {
+			spawn := func() error {
+				a := []string{"node", "--daemon", "--socket", sock, "--idle-exit", idle.String(), "--detached-limit", limit.String()}
+				if *roots != "" {
+					a = append(a, "--roots", *roots)
+				}
+				if *hook != "" {
+					a = append(a, "--hook-listen", *hook)
+				}
+				return claude.SpawnNodeDaemon(exe, a, sock)
+			}
+			if err := claude.NodeAttach(ctx, sock, spawn, os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, "agent-tracker node:", err)
+				return 1
+			}
+			return 0
+		}
+		// No private runtime directory: serve this connection only.
+		fmt.Fprintln(os.Stderr, "agent-tracker node: persistent node unavailable:", errors.Join(err, err2))
+	}
 	if err := claude.RunNode(ctx, cfg, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-tracker node:", err)
 		return 1

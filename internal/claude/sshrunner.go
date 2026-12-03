@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -84,7 +85,7 @@ func SSHArgs(t core.SSHTarget, remote ...string) []string {
 		policy = "accept-new"
 	}
 	a := []string{"-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=" + policy, "-o", "ConnectTimeout=10",
-		"-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "-o", "ClearAllForwardings=yes",
+		"-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ClearAllForwardings=yes",
 		"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no", "-o", "RequestTTY=no"}
 	if t.Port > 0 {
 		a = append(a, "-p", strconv.Itoa(t.Port))
@@ -105,6 +106,9 @@ func SSHArgs(t core.SSHTarget, remote ...string) []string {
 // NodeCommand is the remote command line for the node helper.
 func NodeCommand(t core.SSHTarget) []string {
 	c := []string{firstNonEmpty(t.Command, defaultCmd), "node"}
+	if t.NoPersist {
+		c = append(c, "--no-persist")
+	}
 	if t.HookPort > 0 {
 		c = append(c, "--hook-listen", "127.0.0.1:"+strconv.Itoa(t.HookPort))
 	}
@@ -140,6 +144,10 @@ type RemoteStatus struct {
 	Hello       *NodeHello `json:"hello,omitempty"`
 	Control     bool       `json:"control"`
 	Fingerprint string     `json:"fingerprint,omitempty"`
+	// SSH: sessions keep running on the host while the connection is down.
+	Persistent   bool       `json:"persistent,omitempty"`
+	Reconnecting bool       `json:"reconnecting,omitempty"`
+	DownSince    *time.Time `json:"down_since,omitempty"`
 }
 
 type sshRunner struct {
@@ -151,6 +159,10 @@ type sshRunner struct {
 	log     *slog.Logger
 	onEvent func(BridgeEvent)
 	onHook  func(HookEvent, string, *GitInfo)
+	// onUp runs after every (re)connect, with the node instance seen
+	// before (empty the first time).
+	onUp   func(prevInstance string, h NodeHello)
+	onDown func()
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd
@@ -166,6 +178,23 @@ type sshRunner struct {
 	historyAt  time.Time
 	closed     bool
 	seq        int
+
+	instance   string    // node instance of the current/last connection
+	lastSeq    uint64    // last event applied from that instance
+	helloID    string    // request id of the hello on the current connection
+	persistent bool      // the node keeps sessions across connections
+	downSince  time.Time // when the connection was lost (zero while up)
+	retrying   bool      // a reconnect timer is pending
+}
+
+// Reconnect back-off: quick at first (a blip), at most every 30s.
+const (
+	retryFirst = time.Second
+	retryMax   = 30 * time.Second
+)
+
+func jitter(d time.Duration) time.Duration {
+	return d - d/5 + time.Duration(rand.Int64N(int64(d)/5*2+1))
 }
 
 func sshSig(t core.SSHTarget) string { b, _ := json.Marshal(t); return string(b) }
@@ -191,7 +220,12 @@ func (r *sshRunner) Host() string {
 func (r *sshRunner) Status() RemoteStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st := RemoteStatus{Env: r.envID, Kind: "ssh", Name: r.envID, Target: SSHDest(r.target), Connected: r.cmd != nil && r.hello != nil, Error: r.err, Hello: r.hello, Control: true}
+	st := RemoteStatus{Env: r.envID, Kind: "ssh", Name: r.envID, Target: SSHDest(r.target), Connected: r.cmd != nil && r.hello != nil, Error: r.err, Hello: r.hello, Control: true,
+		Persistent: r.persistent, Reconnecting: r.retrying}
+	if !r.downSince.IsZero() {
+		t := r.downSince
+		st.DownSince = &t
+	}
 	if r.hello != nil {
 		st.Host = r.hello.Host
 	}
@@ -206,8 +240,9 @@ func (r *sshRunner) Status() RemoteStatus {
 	return st
 }
 
-// ensure connects if needed. Failed attempts back off from 5s to 5min;
-// force skips the wait (an explicit "Test connection").
+// ensure connects if needed. Failed attempts back off from 1s to 30s and
+// are retried in the background; force skips the wait (an explicit "Test
+// connection").
 func (r *sshRunner) ensure(ctx context.Context, force bool) error {
 	for {
 		r.mu.Lock()
@@ -231,6 +266,7 @@ func (r *sshRunner) ensure(ctx context.Context, force bool) error {
 		if !force && time.Now().Before(r.nextTry) {
 			err := fmt.Errorf("%s unreachable (next attempt %s): %s", SSHDest(r.target), r.nextTry.Format("15:04:05"), r.err)
 			r.mu.Unlock()
+			r.scheduleRetry()
 			return err
 		}
 		ch := make(chan struct{})
@@ -243,15 +279,18 @@ func (r *sshRunner) ensure(ctx context.Context, force bool) error {
 		if err != nil {
 			r.err = err.Error()
 			if r.backoff == 0 {
-				r.backoff = 5 * time.Second
-			} else if r.backoff < 5*time.Minute {
-				r.backoff *= 2
+				r.backoff = retryFirst
+			} else if r.backoff < retryMax {
+				r.backoff = min(r.backoff*2, retryMax)
 			}
-			r.nextTry = time.Now().Add(r.backoff)
+			r.nextTry = time.Now().Add(jitter(r.backoff))
 		} else {
-			r.err, r.backoff, r.nextTry = "", 0, time.Time{}
+			r.err, r.backoff, r.nextTry, r.downSince = "", 0, time.Time{}, time.Time{}
 		}
 		r.mu.Unlock()
+		if err != nil {
+			r.scheduleRetry()
+		}
 		return err
 	}
 }
@@ -273,21 +312,27 @@ func (r *sshRunner) connect() error {
 	}
 	r.mu.Lock()
 	r.cmd, r.stdin, r.pending, r.hello, r.stderr = cmd, in, map[string]chan nodeResp{}, nil, nil
+	prevInstance, since := r.instance, r.lastSeq
 	r.mu.Unlock()
 	errDone := make(chan struct{})
 	go r.readStderr(errp, errDone)
 	go r.read(cmd, out, errDone)
 
-	res, err := r.call(context.Background(), map[string]any{"op": "hello", "hook_token": r.token}, 30*time.Second)
+	// since/instance ask a persistent node to replay what we missed.
+	res, err := r.call(context.Background(), map[string]any{"op": "hello", "hook_token": r.token, "since": since, "instance": prevInstance}, 30*time.Second)
 	if err == nil {
 		var h NodeHello
 		if err = json.Unmarshal(res, &h); err == nil {
 			r.mu.Lock()
 			if r.cmd == cmd {
-				r.hello, r.lastOK = &h, time.Now()
+				r.hello, r.lastOK, r.persistent = &h, time.Now(), h.Persistent
 			}
 			r.mu.Unlock()
-			r.log.Info("remote host connected", "env", r.envID, "host", h.Host, "claude", h.ClaudeVersion)
+			r.log.Info("remote host connected", "env", r.envID, "host", h.Host, "claude", h.ClaudeVersion, "persistent", h.Persistent,
+				"restarted", prevInstance != "" && h.Instance != prevInstance, "replay_gap", h.Gap)
+			if r.onUp != nil {
+				go r.onUp(prevInstance, h)
+			}
 			return nil
 		}
 	}
@@ -334,9 +379,31 @@ func (r *sshRunner) read(cmd *exec.Cmd, out io.Reader, errDone chan struct{}) {
 		if json.Unmarshal(sc.Bytes(), &m) != nil {
 			continue
 		}
+		if m.Seq > 0 {
+			// Replayed events overlap what was applied before a drop.
+			r.mu.Lock()
+			dup := m.Seq <= r.lastSeq
+			if !dup {
+				r.lastSeq = m.Seq
+			}
+			r.mu.Unlock()
+			if dup {
+				continue
+			}
+		}
 		switch {
 		case m.ID != "":
 			r.mu.Lock()
+			if m.ID == r.helloID && m.OK {
+				// Switch instance before the replay that follows is read:
+				// a restarted node numbers its events from 1 again.
+				var h struct {
+					Instance string `json:"instance"`
+				}
+				if json.Unmarshal(m.Result, &h) == nil && h.Instance != r.instance {
+					r.instance, r.lastSeq = h.Instance, 0
+				}
+			}
 			ch := r.pending[m.ID]
 			delete(r.pending, m.ID)
 			r.mu.Unlock()
@@ -354,25 +421,58 @@ func (r *sshRunner) read(cmd *exec.Cmd, out io.Reader, errDone chan struct{}) {
 	tail := r.stderrTail()
 	r.mu.Lock()
 	wasUp := r.hello != nil
+	persistent := r.persistent
 	if r.cmd == cmd {
 		for _, ch := range r.pending {
 			ch <- nodeResp{Error: "connection closed"}
 		}
 		r.cmd, r.stdin, r.pending, r.hello = nil, nil, nil, nil
 		if wasUp {
-			r.err = "connection closed"
+			r.err = "connection lost"
 			if tail != "" {
 				r.err += ": " + tail
 			}
-			r.backoff = 5 * time.Second
-			r.nextTry = time.Now().Add(r.backoff)
+			r.backoff, r.downSince = retryFirst, time.Now()
+			r.nextTry = time.Now().Add(jitter(r.backoff))
 		}
+	} else {
+		wasUp = false
 	}
+	closed := r.closed
 	r.mu.Unlock()
-	if wasUp {
-		r.log.Warn("remote host disconnected", "env", r.envID, "err", tail)
+	if !wasUp {
+		return
+	}
+	r.log.Warn("remote host disconnected", "env", r.envID, "err", tail, "sessions_kept", persistent)
+	if !persistent {
+		// The node ended with the connection, and its sessions with it.
 		r.onEvent(BridgeEvent{Ev: "bridge_exited"})
 	}
+	if r.onDown != nil {
+		r.onDown()
+	}
+	if !closed {
+		r.scheduleRetry()
+	}
+}
+
+// scheduleRetry reconnects in the background until it succeeds or the
+// environment is removed.
+func (r *sshRunner) scheduleRetry() {
+	r.mu.Lock()
+	if r.retrying || r.closed || (r.cmd != nil && r.hello != nil) {
+		r.mu.Unlock()
+		return
+	}
+	r.retrying = true
+	wait := time.Until(r.nextTry)
+	r.mu.Unlock()
+	time.AfterFunc(max(wait, 10*time.Millisecond), func() {
+		r.mu.Lock()
+		r.retrying = false
+		r.mu.Unlock()
+		_ = r.ensure(context.Background(), false) // schedules the next try on failure
+	})
 }
 
 func (r *sshRunner) write(v any) error {
@@ -400,6 +500,9 @@ func (r *sshRunner) call(ctx context.Context, req map[string]any, timeout time.D
 	r.seq++
 	id := "r" + strconv.Itoa(r.seq)
 	r.pending[id] = ch
+	if req["op"] == "hello" {
+		r.helloID = id
+	}
 	r.mu.Unlock()
 	req["id"] = id
 	if err := r.write(req); err != nil {

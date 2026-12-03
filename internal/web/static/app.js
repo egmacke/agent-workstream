@@ -765,8 +765,11 @@ function remoteStatus(envID) {
 function remoteBadge(st, enabled) {
   if (!enabled) return '<span class="st idle">disabled</span>';
   if (!st) return '<span class="st idle">not connected yet</span>';
-  if (st.connected) return '<span class="st ok">connected</span>';
-  return `<span class="st bad">unreachable</span> <span class="faint">${esc(st.error || '')}</span>`;
+  if (st.connected) return `<span class="st ok">connected</span>${st.persistent ? ' <span class="faint">sessions survive disconnects</span>' : ''}`;
+  const since = st.down_since ? ` since ${esc(new Date(st.down_since).toLocaleTimeString())}` : '';
+  const next = st.retry_at ? `; next attempt ${esc(new Date(st.retry_at).toLocaleTimeString())}` : '';
+  if (st.persistent) return `<span class="st warn">reconnecting</span> <span class="faint">unreachable${since}${next}; sessions keep running on the host. ${esc(st.error || '')}</span>`;
+  return `<span class="st bad">unreachable</span> <span class="faint">${esc(st.error || '')}${next}</span>`;
 }
 
 function renderRemoteTab(el) {
@@ -807,6 +810,8 @@ function renderRemoteTab(el) {
       <label for="e-hk">Host key</label><select id="e-hk"><option value="strict" ${t.host_key_policy !== 'accept-new' ? 'selected' : ''}>must already be in known_hosts</option><option value="accept-new" ${t.host_key_policy === 'accept-new' ? 'selected' : ''}>accept on first connection, then pin</option></select>
       <label for="e-cmd">agent-tracker on the host</label><input type="text" id="e-cmd" class="mono" value="${esc(t.command || '')}" placeholder="~/.local/bin/agent-tracker">
       <label for="e-hookport">Hook relay port on the host (0 = off)</label><input type="text" id="e-hookport" class="mono" value="${esc(t.hook_port ?? 0)}" inputmode="numeric">
+      <label for="e-persist">Keep sessions running when the connection drops (re-attach on reconnect)</label><input type="checkbox" id="e-persist" ${t.no_persist ? '' : 'checked'}>
+      <label for="e-autoresume">Resume sessions that were working when the host restarted</label><input type="checkbox" id="e-autoresume" ${t.auto_resume ? 'checked' : ''}>
       <label for="e-profile">Claude profile on the host (blank = ~/.claude)</label><input type="text" id="e-profile" class="mono" value="${esc(e.profile || '')}">
       <label for="e-roots">Allowed checkout roots on the host</label><textarea id="e-roots" class="mono" required>${esc(lines(e.roots))}</textarea>
       <label for="e-en">Enabled</label><input type="checkbox" id="e-en" ${e.enabled ? 'checked' : ''}>
@@ -818,7 +823,8 @@ function renderRemoteTab(el) {
     ev.preventDefault();
     const v = (id) => $('#' + id).value.trim();
     const env = { ...(editing || {}), id: v('e-id'), kind: 'ssh', host: v('e-host'), profile: v('e-profile'), roots: splitLines(v('e-roots')), enabled: $('#e-en').checked,
-      ssh: { host: v('e-host'), user: v('e-user'), port: parseInt(v('e-port'), 10) || 0, identity_file: v('e-key'), proxy_jump: v('e-jump'), host_key_policy: v('e-hk'), command: v('e-cmd'), hook_port: parseInt(v('e-hookport'), 10) || 0 } };
+      ssh: { host: v('e-host'), user: v('e-user'), port: parseInt(v('e-port'), 10) || 0, identity_file: v('e-key'), proxy_jump: v('e-jump'), host_key_policy: v('e-hk'), command: v('e-cmd'), hook_port: parseInt(v('e-hookport'), 10) || 0,
+        no_persist: !$('#e-persist').checked, auto_resume: $('#e-autoresume').checked } };
     delete env.ws; delete env.wsName;
     try {
       await api('/api/environments', { workspace: editing ? editing.ws : v('e-ws'), environment: env });

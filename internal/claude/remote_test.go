@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,7 +37,23 @@ func TestMain(m *testing.M) {
 			cfg.Roots = []string{r}
 		}
 		_ = os.Setenv("AT_FAKE_BRIDGE", "1")
-		_ = RunNode(context.Background(), cfg, os.Stdin, os.Stdout)
+		switch {
+		case os.Getenv("AT_FAKE_DAEMON") == "1":
+			// The persistent node, started by the attach below.
+			_ = os.WriteFile(os.Getenv("AT_FAKE_SOCKET")+".pid", []byte(strconv.Itoa(os.Getpid())), 0o600)
+			_ = RunNodeDaemon(context.Background(), cfg, DaemonConfig{Socket: os.Getenv("AT_FAKE_SOCKET"), IdleExit: 2 * time.Second, DetachedLimit: 20 * time.Second})
+		case os.Getenv("AT_FAKE_PERSIST") == "1":
+			sock, _ := NodeSocket(cfg)
+			_ = os.Setenv("AT_FAKE_SOCKET", sock)
+			spawn := func() error {
+				_ = os.Setenv("AT_FAKE_DAEMON", "1")
+				defer os.Unsetenv("AT_FAKE_DAEMON")
+				return SpawnNodeDaemon(self, []string{"-test.run=^$"}, sock)
+			}
+			_ = NodeAttach(context.Background(), sock, spawn, os.Stdin, os.Stdout)
+		default:
+			_ = RunNode(context.Background(), cfg, os.Stdin, os.Stdout)
+		}
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -54,6 +72,9 @@ func fakeBridge() {
 		switch c["op"] {
 		case "start":
 			sid := "fake-" + key[:8]
+			if r, _ := c["resume"].(string); r != "" {
+				sid = r // the SDK keeps the session id when resuming
+			}
 			_ = out.Encode(map[string]any{"ev": "started", "key": key, "sessionId": sid, "cwd": c["cwd"], "claudeVersion": "fake"})
 			_ = out.Encode(map[string]any{"ev": "state", "key": key, "state": "running"})
 			_ = out.Encode(map[string]any{"ev": "request", "key": key, "requestId": "req-" + key[:8], "toolName": "Bash", "input": map[string]any{"command": "echo hi"}})
@@ -286,4 +307,125 @@ func TestValidateSSH(t *testing.T) {
 			t.Errorf("ssh args missing %q: %s", want, joined)
 		}
 	}
+}
+
+// A persistent node keeps sessions through a dropped connection, a
+// dashboard restart and reports a host restart.
+func TestSSHReconnect(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("AT_FAKE_PERSIST", "1")
+	f := newRemoteFixture(t, "")
+	m := f.m
+	t.Cleanup(func() { killFakeDaemon(t) })
+
+	sess, err := m.Start(StartOpts{Env: "box", Cwd: filepath.Join(f.root, "proj"), Prompt: "say hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sess
+	var req core.Request
+	waitFor(t, "approval request", func() bool {
+		reqs, _ := m.st.Requests("", true, 5)
+		if len(reqs) == 1 {
+			req = reqs[0]
+		}
+		return len(reqs) == 1
+	})
+	r := m.runnerByID("box")
+	if st := r.Status(); !st.Persistent {
+		t.Fatalf("node should be persistent: %+v", st)
+	}
+
+	// Network drop: the ssh process dies. The session stays claimed and
+	// shows that the dashboard is reconnecting.
+	r.mu.Lock()
+	_ = r.cmd.Process.Kill()
+	r.mu.Unlock()
+	waitFor(t, "disconnect", func() bool { return !r.connected() })
+	s, _ := m.st.Session(req.SessionID)
+	m.Decorate(&s, time.Now())
+	if s.Kind != "app" || s.Controllable || !strings.Contains(s.ControlReason, "keeps running on the host") {
+		t.Fatalf("while disconnected: kind=%s ctl=%v reason=%q", s.Kind, s.Controllable, s.ControlReason)
+	}
+	// It reconnects by itself; the pending prompt can be answered.
+	waitFor(t, "automatic reconnect", func() bool { return r.connected() })
+	s, _ = m.st.Session(req.SessionID)
+	m.Decorate(&s, time.Now())
+	if !s.Controllable {
+		t.Fatalf("after reconnect: %+v", s)
+	}
+	if got, err := m.Decide(req.ID, Decision{Behavior: "allow"}); err != nil || got.State != "allowed" {
+		t.Fatalf("decide after reconnect: %v %+v", err, got)
+	}
+	waitFor(t, "result after reconnect", func() bool {
+		s, _ := m.st.Session(req.SessionID)
+		return s.Status == core.SCompleted || s.Status == core.SIdle
+	})
+
+	// Dashboard restart: a new manager on the same database re-attaches.
+	m.persistNodeStates()
+	r.Close()
+	m2 := New(Config{Host: "laptop", SSHPath: m.cfg.SSHPath, HookToken: "tok"}, m.st, m.log)
+	m2.Environments = m.Environments
+	t.Cleanup(func() {
+		if r := m2.runnerByID("box"); r != nil {
+			r.Close()
+		}
+	})
+	m2.cleanupOrphans()
+	m2.pollOnce(context.Background())
+	waitFor(t, "re-attach after dashboard restart", func() bool {
+		s, _ := m2.st.Session(req.SessionID)
+		m2.Decorate(&s, time.Now())
+		return s.Controllable && s.Kind == "app"
+	})
+	if err := m2.Send(req.SessionID, "still there?"); err != nil {
+		t.Fatalf("send after dashboard restart: %v", err)
+	}
+
+	// Host restart: the node dies with its sessions. With auto-resume the
+	// session working at the time is resumed on reconnect.
+	f.env.SSH.AutoResume = true
+	env := f.env
+	m2.Environments = func() []core.Environment { return []core.Environment{env} }
+	m2.mu.Lock()
+	m2.runners["box"].Close()
+	delete(m2.runners, "box")
+	m2.mu.Unlock()
+	s, _ = m2.st.Session(req.SessionID)
+	s.Status = core.SRunning
+	_ = m2.st.SaveSession(s)
+	killFakeDaemon(t)
+	m2.pollOnce(context.Background())
+	defer func() {
+		if t.Failed() {
+			s, _ := m2.st.Session(req.SessionID)
+			t.Logf("session %+v autoresume=%q status=%+v", s, m2.st.Setting("autoresume."+req.SessionID), m2.runnerByID("box").Status())
+		}
+	}()
+	waitFor(t, "interrupted and resumed after host restart", func() bool {
+		s, _ := m2.st.Session(req.SessionID)
+		m2.Decorate(&s, time.Now())
+		return s.Controllable && s.Kind == "app" && strings.Contains(m2.st.Setting("autoresume."+req.SessionID), "T")
+	})
+	tr, _ := m2.st.Transcript(req.SessionID, 0, 50)
+	found := false
+	for _, e := range tr {
+		found = found || strings.Contains(e.Text, "the host restarted")
+	}
+	if !found {
+		t.Fatalf("transcript should note the interruption: %+v", tr)
+	}
+}
+
+func killFakeDaemon(t *testing.T) {
+	matches, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "agent-tracker", "*.sock.pid"))
+	for _, p := range matches {
+		b, _ := os.ReadFile(p)
+		if pid, err := strconv.Atoi(string(b)); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		_ = os.Remove(p)
+	}
+	time.Sleep(100 * time.Millisecond)
 }
