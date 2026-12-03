@@ -1,0 +1,322 @@
+// Command agent-tracker is a local workstream dashboard: Shortcut, Notion,
+// GitHub and Claude Code sessions in one browser view.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/egmacke/agent-tracker/internal/app"
+	"github.com/egmacke/agent-tracker/internal/claude"
+	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-tracker/internal/web"
+)
+
+var version = "0.1.0-dev"
+
+func main() {
+	cmd := "serve"
+	args := os.Args[1:]
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd, args = args[0], args[1:]
+	}
+	switch cmd {
+	case "serve":
+		os.Exit(serve(args))
+	case "bench":
+		os.Exit(bench(args))
+	case "doctor":
+		os.Exit(doctor())
+	case "paths":
+		p := defaultPaths()
+		for _, k := range []string{"config", "data", "db", "bridge", "env"} {
+			fmt.Printf("%-7s %s\n", k, p[k])
+		}
+	case "version":
+		fmt.Println(version)
+	default:
+		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|bench|doctor|paths|version] [flags]\n")
+		os.Exit(2)
+	}
+}
+
+func xdg(env, fallback string) string {
+	if v := os.Getenv(env); v != "" {
+		return v
+	}
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, fallback)
+}
+
+func defaultPaths() map[string]string {
+	cfg := filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "agent-tracker")
+	data := filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "agent-tracker")
+	bridge := os.Getenv("AGENT_TRACKER_BRIDGE")
+	if bridge == "" {
+		bridge = filepath.Join(data, "bridge")
+		if _, err := os.Stat(filepath.Join(bridge, "bridge.mjs")); err != nil {
+			if wd, err := os.Getwd(); err == nil {
+				if _, err := os.Stat(filepath.Join(wd, "bridge", "bridge.mjs")); err == nil {
+					bridge = filepath.Join(wd, "bridge") // running from a source checkout
+				}
+			}
+		}
+	}
+	return map[string]string{"config": cfg, "data": data, "db": filepath.Join(data, "agent-tracker.db"), "bridge": bridge, "env": filepath.Join(cfg, "env")}
+}
+
+// lookup finds a binary without relying on an interactive shell's PATH.
+func lookup(envVar, name string, fallbacks ...string) string {
+	if v := os.Getenv(envVar); v != "" {
+		return v
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	h, _ := os.UserHomeDir()
+	for _, f := range fallbacks {
+		p := filepath.Join(h, f)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	for _, f := range []string{"/usr/local/bin/" + name, "/usr/bin/" + name} {
+		if _, err := os.Stat(f); err == nil {
+			return f
+		}
+	}
+	return ""
+}
+
+type options struct {
+	addr  string
+	demo  bool
+	bench bool
+	db    string
+	quiet bool
+}
+
+func serve(args []string) int {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	var o options
+	fs.StringVar(&o.addr, "addr", envOr("AGENT_TRACKER_ADDR", "127.0.0.1:7788"), "listen address (loopback by default)")
+	fs.BoolVar(&o.demo, "demo", os.Getenv("AGENT_TRACKER_DEMO") == "1", "add demo workspaces with fixture data (no credentials needed)")
+	fs.StringVar(&o.db, "db", "", "database path (default: XDG data dir)")
+	_ = fs.Parse(args)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv, a, err := build(o)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-tracker:", err)
+		return 1
+	}
+	defer a.Store.Close()
+	return run(ctx, srv, a, o)
+}
+
+func envOr(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
+
+func build(o options) (*web.Server, *app.App, error) {
+	paths := defaultPaths()
+	if o.db != "" {
+		paths["db"] = o.db
+	}
+	level := slog.LevelInfo
+	if o.quiet {
+		level = slog.LevelWarn
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	host, port, err := net.SplitHostPort(o.addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("bad --addr: %w", err)
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) && os.Getenv("AGENT_TRACKER_ALLOW_NONLOOPBACK") != "1" {
+		return nil, nil, fmt.Errorf("refusing to bind %s: only loopback is allowed (set AGENT_TRACKER_ALLOW_NONLOOPBACK=1 and AGENT_TRACKER_ALLOWED_HOSTS to override)", o.addr)
+	}
+	_ = port
+	st, err := store.Open(paths["db"])
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := seed(st, o.demo, o.bench); err != nil {
+		return nil, nil, err
+	}
+	wss, _ := st.Workspaces()
+	demo := false
+	for _, w := range wss {
+		demo = demo || w.Demo
+	}
+	cm := claude.New(claude.Config{
+		ClaudePath: lookup("AGENT_TRACKER_CLAUDE", "claude", ".local/bin/claude", ".claude/local/claude", ".volta/bin/claude", ".npm-global/bin/claude"),
+		NodePath:   lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node"),
+		BridgeDir:  paths["bridge"], Demo: demo,
+	}, st, log)
+	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
+	tok := st.Setting("hook_token")
+	if tok == "" {
+		b := make([]byte, 24)
+		_, _ = rand.Read(b)
+		tok = hex.EncodeToString(b)
+		_ = st.SetSetting("hook_token", tok)
+	}
+	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, Version: version, Paths: paths, Started: time.Now()}
+	return srv, a, nil
+}
+
+func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
+	ln, err := net.Listen("tcp", o.addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-tracker:", err)
+		return 1
+	}
+	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	go a.Claude.Run(ctx)
+	go a.RunSync(ctx)
+	go func() {
+		time.Sleep(3 * time.Second)
+		a.Prewarm()
+	}()
+	a.Log.Info("agent-tracker listening", "url", "http://"+o.addr, "version", version, "db", srv.Paths["db"], "bridge", srv.Paths["bridge"])
+	errc := make(chan error, 1)
+	go func() { errc <- hs.Serve(ln) }()
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			a.Log.Error("server", "err", err)
+			return 1
+		}
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = hs.Shutdown(sctx)
+	return 0
+}
+
+// seed creates the initial Synap workspace (configurable defaults) and,
+// with --demo, two demo workspaces backed by fixtures.
+func seed(st *store.Store, demo, fixturesOnly bool) error {
+	wss, err := st.Workspaces()
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, w := range wss {
+		have[w.ID] = true
+	}
+	h, _ := os.UserHomeDir()
+	if len(wss) == 0 && !fixturesOnly {
+		w := core.Workspace{ID: "synap", Name: "Synap", SyncMinutes: 5,
+			Shortcut: core.ShortcutCfg{Enabled: true, Owner: "egmacke", Workflow: "Development",
+				ReadyStates: []string{"Ready for Development"}, ActiveStates: []string{"In Development", "In Review", "Ready for Review"}, EpicStates: []string{"To Do"}},
+			GitHub:       core.GitHubCfg{Enabled: true, Repos: []string{"SynapLearning/synap"}, Login: "egmacke", UseGH: true},
+			Notion:       core.NotionCfg{Enabled: false},
+			Environments: []core.Environment{{ID: "local", Host: "local", Kind: "local", Enabled: true, Roots: []string{filepath.Join(h, "workspace")}}},
+			Identities:   []core.Identity{{Name: "Me", Me: true, Shortcut: "egmacke", GitHub: "egmacke"}},
+		}
+		if err := st.SaveWorkspace(w); err != nil {
+			return err
+		}
+		_ = st.SaveWorkstream(core.Workstream{ID: "synap-all", Workspace: "synap", Name: "Synap app", Repos: []string{"SynapLearning/synap"}})
+	}
+	if demo && !have["synap-demo"] {
+		for _, w := range []core.Workspace{
+			{ID: "synap-demo", Name: "Synap (demo)", Demo: true, SyncMinutes: 5,
+				Shortcut: core.ShortcutCfg{Enabled: true, Owner: "egmacke", Workflow: "Development", ReadyStates: []string{"Ready for Development"},
+					ActiveStates: []string{"In Development", "In Review"}, EpicStates: []string{"To Do"}},
+				GitHub:       core.GitHubCfg{Enabled: true, Repos: []string{"SynapLearning/synap"}, Login: "egmacke"},
+				Notion:       core.NotionCfg{Enabled: true, Sources: []core.NotionSource{{ID: "demo-projects", Name: "Projects (demo)", TitleProp: "Name", StatusProp: "Status", OwnerProp: "Owner", ActiveValues: []string{"Active"}, NextValues: []string{"Next"}}}},
+				Environments: []core.Environment{{ID: "demo", Host: "demo-host", Kind: "local", Enabled: true, Roots: []string{"/demo"}}},
+				Identities:   []core.Identity{{Name: "Me", Me: true, Shortcut: "egmacke", GitHub: "egmacke"}}},
+			{ID: "personal-demo", Name: "Personal (demo)", Demo: true, SyncMinutes: 5,
+				Shortcut:   core.ShortcutCfg{Enabled: true, Owner: "egmacke", Workflow: "Development", EpicStates: []string{"To Do"}},
+				GitHub:     core.GitHubCfg{Enabled: true, Repos: []string{"egmacke/dotfiles"}, Login: "egmacke"},
+				Notion:     core.NotionCfg{Enabled: true},
+				Identities: []core.Identity{{Name: "Me", Me: true, Shortcut: "egmacke", GitHub: "egmacke"}}},
+		} {
+			if err := st.SaveWorkspace(w); err != nil {
+				return err
+			}
+		}
+		for _, ws := range []core.Workstream{
+			{ID: "demo-webhooks", Workspace: "synap-demo", Name: "Webhooks", EpicIDs: []string{"100", "110"}, Labels: []string{"backend"}},
+			{ID: "demo-frontend", Workspace: "synap-demo", Name: "Frontend", Labels: []string{"frontend"}},
+			{ID: "demo-dotfiles", Workspace: "personal-demo", Name: "Dotfiles", Repos: []string{"egmacke/dotfiles"}, Paths: []string{"/demo/home/dotfiles"}},
+		} {
+			_ = st.SaveWorkstream(ws)
+		}
+	}
+	return nil
+}
+
+// doctor checks that dependencies and authentication resolve without an
+// interactive shell (run it through systemd-run to see the service's view).
+func doctor() int {
+	ok := true
+	check := func(name string, good bool, detail string) {
+		mark := "ok  "
+		if !good {
+			mark, ok = "FAIL", false
+		}
+		fmt.Printf("[%s] %-22s %s\n", mark, name, detail)
+	}
+	warn := func(name, detail string) { fmt.Printf("[warn] %-22s %s\n", name, detail) }
+	p := defaultPaths()
+	if err := os.MkdirAll(p["data"], 0o700); err != nil {
+		check("data dir", false, err.Error())
+	} else {
+		check("data dir", true, p["data"])
+	}
+	cl := lookup("AGENT_TRACKER_CLAUDE", "claude", ".local/bin/claude", ".claude/local/claude", ".volta/bin/claude", ".npm-global/bin/claude")
+	check("claude CLI", cl != "", cl)
+	if cl != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		out, err := exec.CommandContext(ctx, cl, "agents", "--json").Output()
+		cancel()
+		check("claude agents --json", err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "["), fmt.Sprintf("%d bytes", len(out)))
+	}
+	node := lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node")
+	if node == "" {
+		warn("node", "not found: dashboard control of Claude sessions disabled (discovery still works)")
+	} else {
+		check("node", true, node)
+		_, err := os.Stat(filepath.Join(p["bridge"], "node_modules", "@anthropic-ai", "claude-agent-sdk"))
+		check("Agent SDK bridge", err == nil, p["bridge"])
+	}
+	if _, err := exec.LookPath("gh"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := exec.CommandContext(ctx, "gh", "auth", "token").Run()
+		cancel()
+		if err != nil && os.Getenv("GH_TOKEN") == "" {
+			warn("gh auth token", "no stored gh credential for the service; paste a GitHub token in Settings or run `gh auth login`")
+		} else {
+			check("gh auth token", true, "available (value not shown)")
+		}
+	} else {
+		warn("gh", "not on PATH; paste a GitHub token in Settings if you use GitHub")
+	}
+	if !ok {
+		return 1
+	}
+	return 0
+}

@@ -1,0 +1,316 @@
+# agent-tracker
+
+A single-user, local web dashboard for your work: what you are working on, what is next, what needs your attention, and what your Claude agents are doing. It reads Shortcut, Notion and GitHub, discovers Claude Code sessions, and lets you answer Claude prompts from the browser for the sessions it can control.
+
+- One Go process (about 28 MiB RSS under the benchmark fixture) serves the UI, the JSON API and server-sent events. It stores data in embedded SQLite, has no build step for the frontend and needs no Docker or broker.
+- Shortcut, Notion and GitHub are **read-only**. Queue order, pins, deferrals and manual links change only the dashboard.
+- It binds to loopback by default. Tokens stay on the server.
+
+## Contents
+
+1. [Install](#install)
+2. [First run in the browser](#first-run-in-the-browser)
+3. [Using it](#using-it)
+4. [Claude coverage and control](#claude-coverage-and-control)
+5. [Permissions and security](#permissions-and-security)
+6. [Performance](#performance)
+7. [Troubleshooting](#troubleshooting)
+8. [Development](#development)
+
+## Install
+
+You need Linux with systemd, and Go 1.23 or later to build. Node 18 or later is optional: it is needed only for controlling Claude sessions from the browser (the Agent SDK bridge). The Claude Code CLI is optional: it is needed for local session discovery.
+
+```bash
+git clone <this repo> agent-tracker && cd agent-tracker
+./scripts/install.sh            # build, install, enable and start the user service
+./scripts/install.sh --demo     # the same, plus two demo workspaces with fixture data
+```
+
+Then open <http://127.0.0.1:7788/>.
+
+The installer does the following:
+
+| Step | Result |
+|---|---|
+| Build the binary | `~/.local/bin/agent-tracker` |
+| Install the Agent SDK bridge | `~/.local/share/agent-tracker/bridge/` (from `npm ci`) |
+| Write the service environment | `~/.config/agent-tracker/env`, with absolute paths to `node`, `claude` and `gh`, so the service does not depend on your shell |
+| Install the systemd user unit | `~/.config/systemd/user/agent-tracker.service` (restart-on-failure, logs in the journal) |
+| Run `agent-tracker doctor` through `systemd-run --user` | Shows that the service can find its dependencies and credentials outside an interactive shell |
+| Enable and start the service | The service starts at login |
+
+| Task | Command |
+|---|---|
+| Update | `git pull && ./scripts/install.sh` (keeps your database and env file) |
+| Uninstall | `./scripts/uninstall.sh` (keeps data) or `./scripts/uninstall.sh --purge` (deletes data) |
+| Logs | `journalctl --user -u agent-tracker -f` |
+| Status | `systemctl --user status agent-tracker` |
+| Start at boot, before login | `loginctl enable-linger "$USER"` (undo with `disable-linger`) |
+| Show paths | `agent-tracker paths` |
+| Check dependencies | `agent-tracker doctor` |
+
+Paths follow XDG:
+
+| Path | Contents |
+|---|---|
+| `~/.config/agent-tracker/env` | Environment file for the service |
+| `~/.local/share/agent-tracker/agent-tracker.db` | Database (mode 0600): configuration, tokens, cache, queues, links, session state |
+
+To try the app without installing it:
+
+```bash
+go run ./cmd/agent-tracker serve --demo --db /tmp/at-demo.db   # http://127.0.0.1:7788
+```
+
+## First run in the browser
+
+You do all setup in **Settings** (the `⚙` button, or press `,`). You do not need the terminal after bootstrap.
+
+1. **Workspaces.** A workspace named `synap` is created with these defaults:
+   - Shortcut owner `egmacke`, workflow `Development`.
+   - GitHub repository `SynapLearning/synap`, with "use `gh auth token`" turned on.
+   - A local environment whose allowed root is `~/workspace`.
+
+   Edit the following to match your setup:
+   - Real workflow state names: ready states feed the ticket queue, active states feed the active tickets list, and upcoming epic states feed the project queue.
+   - Identities.
+   - Repositories.
+   - Environment roots.
+   - Claude profile (`CLAUDE_CONFIG_DIR`).
+2. **Tokens.** Paste them into the password fields. They are stored server-side and are never sent back to the browser. Use least-privilege tokens:
+   - **Shortcut:** an API token. It is read-only in use.
+   - **GitHub:** a fine-grained token with read-only *Pull requests*, *Checks*, *Commit statuses* and *Metadata*. Alternatively keep "use `gh auth token`" turned on.
+   - **Notion:** an internal integration with *Read content* only, shared with just the project databases you configure.
+3. **Notion data sources.** Add one line per data source and map the properties explicitly: title, status, owner, priority, Shortcut epic, date, and the status values that mean active and next. The app queries only these data sources and never crawls the workspace. A Shortcut epic URL or number in the mapped epic property links that Notion page to the epic, so the two appear together.
+4. **Workstreams.** Each workstream filters a workspace by epic ids, labels, repositories, worktree paths or explicit items. Records linked to those (PRs, stories, projects) follow.
+5. **Claude.** You can install lifecycle hooks here (optional, see below) and view the capability matrix.
+
+## Using it
+
+The overview has these sections:
+
+| Section | What it shows |
+|---|---|
+| **Needs attention** | Blocked stories (with the blocker and its owner), review requests to you, CI failures, merge conflicts, change requests, Claude prompts awaiting approval or an answer, and sessions waiting for input. Each row shows who can act (you, someone else, or unknown), why it surfaced, the action, and the source link. |
+| **Active tickets / Active projects** | Stories, epics and Notion projects in active states, with status, owner, recent activity, linked PRs and the next required action. |
+| **Next tickets / Next projects** | Two independent ranked queues. Each is seeded from ready states, ownership and priority, and you can reorder, pin and defer items. |
+| **Agents on tracked work / Other agents** | Claude sessions linked to a ticket, PR or project, versus everything else. Each shows status, environment, repo, branch, worktree, pending input and reachability. Subagents nest under their parent. |
+
+Click any row to open the **ticket detail** or **session detail** panel. The overview stays where you left it.
+
+Ticket detail shows:
+- Tracked dependencies.
+- Linked notes and mapped Notion records.
+- All PRs, including stacked PRs, with each PR's own next action:
+  - open a PR
+  - mark ready
+  - request a review
+  - respond to change requests
+  - fix CI
+  - resolve conflicts
+  - ready to merge
+- Related sessions.
+- Suggested links that you can accept or reject.
+
+### Status labels
+
+Every status has a text label as well as a colour. Records are labelled as follows:
+
+| Label | Meaning |
+|---|---|
+| `confirmed` | Fresh evidence from the source |
+| `inferred` | Derived from evidence such as a story reference in a branch name or PR title, or from a hook only |
+| `stale` | The source has not refreshed recently or is failing. Sessions with no live evidence say "last seen … · stale". |
+
+### How links are resolved
+
+1. Provider IDs and explicit relationships come first: Shortcut epics, story links and VCS branches, Notion epic properties and GitHub base branches.
+2. Verified story references come next: `sc-1234` in a branch name, PR title or PR description, kept only if the story exists.
+3. Ambiguous matches are only suggestions.
+
+Your manual links and rejections are preserved across syncs. In the All workspaces view, records are deduplicated by provider identity.
+
+### Keyboard
+
+| Key | Action |
+|---|---|
+| `/` | Search tickets, projects, PRs and sessions |
+| `0`–`9`, `[` `]` | Switch workspace (`0` is All) |
+| `s` | Switch workstream |
+| `j` `k`, `Enter` | Move through rows, open detail |
+| `Alt+↑` `Alt+↓` | Reorder a queue item |
+| `p` | Pin a queue item |
+| `d` | Defer a queue item one week |
+| `r` | Refresh all sources |
+| `t` | Toggle theme |
+| `n` | New Claude session |
+| `?` | Keyboard help |
+| `Esc` | Close |
+
+Your selected workspace, workstream and theme persist across restarts.
+
+### Outages
+
+Each source shows a chip with its status and last success time. Click a chip to refresh that source. When a source fails or is unauthorised, the dashboard keeps showing the last good snapshot, marks it stale, and shows a banner with the error. Connectors use paginated reads, timeouts, bounded retries and `Retry-After` and rate-limit backoff. Notion syncs are incremental, filtered by `last_edited_time`.
+
+## Claude coverage and control
+
+What the app can see and do depends on the session type. The matrix below was verified on this machine with Claude Code 2.1.335 and Agent SDK 0.3.335. The app also shows a live version under Settings → Claude.
+
+| Session type | Discovery | Live status | Read | Control from browser | Browser handoff |
+|---|---|---|---|---|---|
+| Local interactive (terminal) | `claude agents --json` | busy / waiting (+ `waitingFor`) / idle; hooks add detail | Last message (hooks), SDK history | No: owned by its terminal, and no second writer is opened | Remote Control URL when the session has Remote Control on and hooks are installed |
+| Local background (`claude --bg`) | `claude agents --json` | state + status | `claude logs <id>` | No | `claude attach <id>` or Remote Control |
+| Started or resumed from the dashboard (Agent SDK) | Yes | Yes (SDK stream) | Streamed output (bounded) | **Follow-up, answer question, allow/deny one approval, interrupt, end, resume** | n/a |
+| Subagents | Hooks (`SubagentStart/Stop`), SDK stream | Start / stop | Last message | Through the parent | Parent |
+| Desktop / IDE-started | If the local CLI process is listed; hooks if enrolled | As interactive | Hooks | No | The app |
+| Cloud / web (`claude.ai/code`) | **No**: there is no documented list API | No | No | No | Open claude.ai/code |
+| Other machines | Only explicitly enrolled hosts that send hooks (see below) | Hooks | Hooks | No | Remote Control URL |
+| Claude Managed Agents | Not configured; shown as a separate, disabled capability | — | — | — | — |
+
+**There is no account-wide coverage.** Claude Code has no documented interface that lists every session on an account. The dashboard says so in the Other agents section and in Settings.
+
+### Discovery
+
+- Local discovery runs `claude agents --json --all`. The app checks for it once per installation. Each run has an 8 s time limit. The app runs it every 15 s while a browser tab is visible and every 60 s otherwise.
+- A session is shown as live only when there is positive evidence:
+  - it appeared in the latest successful poll, or
+  - it sent a hook event in the last 2 minutes and has not ended, or
+  - it is hosted by the bridge.
+- Sessions from history (the SDK `listSessions`, read every 15 minutes) are never shown as running.
+- Each status keeps its original provider text and the time it was observed.
+
+### Lifecycle hooks (optional, recommended)
+
+Settings → Claude → *Install lifecycle hooks* adds `http` hooks to `~/.claude/settings.json`. A timestamped backup is written first.
+
+- **Events:** `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PermissionDenied`, `PostToolUse`, `Notification`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `SessionEnd`.
+- **Authentication:** a per-install token header.
+- **Remote Control:** the hooks forward `$CLAUDE_CODE_BRIDGE_SESSION_ID` so the dashboard can offer a Remote Control link.
+- **They never decide anything:** the endpoint always returns `{}`, and hook failures are non-blocking. If the dashboard is down, Claude works as before.
+- **Removing them:** use *Remove hooks* in Settings.
+
+To try the hooks without changing your settings, pass them to one session:
+
+```bash
+curl -s http://127.0.0.1:7788/api/hooks/snippet | jq '{hooks}' > /tmp/at-hooks.json
+claude --settings /tmp/at-hooks.json
+```
+
+To enrol **another host** (opt-in), forward the dashboard port to it over SSH (`ssh -R 7788:127.0.0.1:7788 host`) and install the same hook JSON there. Its sessions appear with that host's name, observed only.
+
+### Control path
+
+Control uses the official **Claude Agent SDK** through a small Node child process (`bridge/bridge.mjs`). The process starts on demand and exits after 2 idle minutes. It is not part of the server's resource budget.
+
+- **New sessions:** press `n`, or use *Start Claude session for this ticket* in a ticket detail. The working directory must be inside the environment's approved roots. Symlinks are resolved before the check.
+- **Permission modes:** `default`, `acceptEdits` and `plan` only. Bypass cannot be set from the browser.
+- **Your Claude settings stay in effect:** the user, project and local settings and their permission rules still apply, because `settingSources` is set.
+- **Approvals:** every tool approval or `AskUserQuestion` arrives as a pending request that needs an explicit decision. Allow and deny apply to that single request.
+  - Each decision is matched to its session and request id.
+  - A second decision on the same request is rejected with HTTP 409.
+  - Expired requests are rejected with HTTP 410. They expire after 30 min and are then denied to Claude.
+  - The outcome is recorded only after the SDK confirms it.
+- **Resume:** you can resume a history session from its detail panel. If the session shows any live evidence, the dashboard refuses with HTTP 409, because it never opens a competing writer.
+- **If the dashboard or bridge stops:** dashboard control ends, pending requests are cancelled and labelled, and the session can be resumed later in the terminal (`claude --resume <id>`) or from the dashboard. The original Claude paths stay usable.
+
+**Verified browser-API round trip on this machine.** These steps ran through the HTTP API the UI uses, with a Haiku session started in an allowed scratch root:
+
+1. Start the session.
+2. A `Bash: touch roundtrip.txt` approval arrives.
+3. Allow it. The outcome is "Approved; Claude confirmed receipt" and the file is created.
+4. Send a duplicate decision. It is rejected with 409.
+5. Send a follow-up. An `AskUserQuestion` arrives. Answer "blue". The session replies "blue".
+6. Start a session in `/etc` (outside the allowed roots). It is refused with 403.
+7. Resume the live terminal session. It is refused with 409.
+
+The same flow runs without credentials in demo mode: the demo session `sc-1042 retry webhook delivery` has a pending approval.
+
+### Clearing cached session content
+
+Settings → Claude → *Clear cached session content* deletes these:
+- stored transcripts
+- last outputs
+- the inputs of requests that have been decided
+
+Transcripts are kept only for sessions the dashboard hosts, at most 400 entries per session. Each entry is limited to 8 KB.
+
+## Permissions and security
+
+- **Loopback only.** The server binds to `127.0.0.1:7788` and refuses non-loopback addresses unless you set `AGENT_TRACKER_ALLOW_NONLOOPBACK=1`. Requests with an unexpected `Host` header are rejected (DNS-rebinding protection).
+- **Browser writes** require a same-origin `Origin` header and an `X-Agent-Tracker` header. A cross-site page cannot send them without a CORS preflight, which the server never grants.
+- **Content Security Policy:** `default-src 'self'`, with no inline script and no framing.
+- **Hooks** authenticate with a random per-install token, compared in constant time.
+- **Tokens** live in the SQLite file (mode 0600) and are never returned to the browser. Diagnostics redact them, and errors containing a token are scrubbed.
+- **Agent operations** apply only to sessions the dashboard registered and roots you approved. There is no general-purpose shell or command endpoint.
+- **Audit log.** Session starts, decisions, link changes, hook installs and secret updates are recorded in the database `audit` table. Entries are kept for 30 days.
+
+## Performance
+
+The figures below come from `agent-tracker bench`. It runs the real HTTP server in-process on a reproducible fixture of 1,000 tickets, 100 projects (50 epics and 50 Notion records), 250 PRs and 25 session records. One SSE client stays connected throughout, so the "visible tab" poll rate applies and background sync is enabled.
+
+```bash
+go build -o bin/agent-tracker ./cmd/agent-tracker
+./bin/agent-tracker bench --idle 5m --switches 300 --out docs/benchmark.md
+```
+
+Measured results are in [docs/benchmark.md](docs/benchmark.md) and repeated here:
+
+- Date: 2026-12-03T18:05:31Z
+- Machine: mini-tower, Intel(R) Core(TM) i5-4440 CPU @ 3.10GHz, 4 CPUs, linux/amd64, Go go1.27.1
+- Command: `agent-tracker bench --idle 5m0s --switches 300`
+- Fixture (synap-demo): 1000 stories, 50 epics + 50 Notion projects, 250 PRs; 25 fixture session records (+1 discovered live on this host, also polled)
+- Sync: fixture connectors on their normal schedule; Claude discovery polls `claude agents --json` every 15 s (watched-tab rate)
+
+| Metric | Target | Measured | Result |
+|---|---|---|---|
+| Steady-state server RSS | < 75 MiB | 28.2 MiB (max during idle 28.2 MiB) | pass |
+| Idle CPU, server process, 5m0s, sync on | < 1% of one core | 0.173% | pass |
+| Workspace switch p95 (warm) | < 250 ms | 0.36 ms (p50 0.19 ms, max 24.63 ms) | pass |
+
+Reported separately (not in the server budget):
+
+- Cold overview builds (cache miss): 29.0 ms, 1.1 ms, 25.3 ms
+- Active sync of all 6 sources (fixture connectors): 107ms wall, 120ms CPU
+- Integration subprocesses during idle (claude agents --json polls): 16 launches, 3610 ms CPU (children), 1.203% of one core
+- Agent SDK bridge launches: 1 (started only on demand)
+
+Integration overhead is reported separately and is not part of the server budget: `claude agents --json` takes about 0.2 s of CPU per poll and runs once per poll interval, and the Node bridge runs only while sessions are hosted. Live diagnostics are under Settings → Diagnostics: RSS, heap, spawn count, spawn CPU and bridge RSS.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Page says "host not allowed" (421) | Open the dashboard as `http://127.0.0.1:7788` or `http://localhost:7788`. To use another name, set `AGENT_TRACKER_ALLOWED_HOSTS=name:port` in the env file. |
+| "Local discovery unavailable" | `claude` was not found by the service, or it is too old for `claude agents --json`. Run `systemd-run --user --wait --pipe -p EnvironmentFile=$HOME/.config/agent-tracker/env ~/.local/bin/agent-tracker doctor`, then fix `AGENT_TRACKER_CLAUDE` or `PATH` in the env file. |
+| "Agent SDK bridge not installed" | Install Node and rerun `./scripts/install.sh`, or set `AGENT_TRACKER_NODE`. |
+| GitHub chip shows `no credentials configured` | The service cannot see your shell's `GH_TOKEN`. Paste a token in Settings, or run `gh auth login` so `gh auth token` works for the service. |
+| A session is "last seen running · stale" | There is no live evidence: it ended, or discovery or hooks stopped reporting. That is expected and deliberate. |
+| Workspace trust error when Claude starts a session | Claude Code asks for workspace trust once per directory. Run `claude` in that directory once and accept the prompt. |
+| Hooks show "no events received" | Install the hooks, then start a new Claude session (running sessions read settings at start). |
+| Sync errors | The banner and source chips show the redacted error and the last success time. Cached data stays visible. |
+
+Logs are in the journal (`journalctl --user -u agent-tracker`). They never contain tokens.
+
+## Development
+
+```bash
+go test ./...                                    # unit and acceptance tests (no network)
+go run ./cmd/agent-tracker serve --demo --db /tmp/dev.db
+(cd bridge && npm install)                       # for SDK control from a source checkout
+```
+
+Layout:
+
+| Path | Contents |
+|---|---|
+| `cmd/agent-tracker` | Entry point: `serve`, `bench`, `doctor`, `paths` |
+| `internal/core` | Data model, link resolution, next-action rules, queue ordering |
+| `internal/store` | SQLite persistence |
+| `internal/connectors` | Shortcut, GitHub and Notion (read-only), plus demo fixtures |
+| `internal/claude` | Discovery, liveness, hooks, Agent SDK bridge manager, demo driver |
+| `internal/app` | Sync scheduler, overview, detail, search, SSE hub |
+| `internal/web` | HTTP API and embedded UI (`static/`: vanilla JS and CSS, about 80 KB) |
+| `bridge/` | Node Agent SDK bridge |
+| `docs/` | Capability spike notes and benchmark results |

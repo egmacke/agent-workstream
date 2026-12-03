@@ -1,0 +1,887 @@
+// agent-tracker browser client. No framework, no build step.
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeURL = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
+
+const S = {
+  boot: null, ws: 'all', stream: '', ov: null, drawer: null, limits: {}, selected: null,
+  es: null, refetchTimer: null, transcriptAfter: 0, searchSel: -1, lastVersion: 0,
+};
+
+// ---------------------------------------------------------------- api
+async function api(path, body) {
+  const opt = body === undefined ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Tracker': '1' }, body: JSON.stringify(body),
+  };
+  const r = await fetch(path, opt);
+  const txt = await r.text();
+  let data = null;
+  try { data = txt ? JSON.parse(txt) : null; } catch { data = { error: txt }; }
+  if (!r.ok) { const e = new Error((data && data.error) || `HTTP ${r.status}`); e.status = r.status; e.data = data; throw e; }
+  return data;
+}
+
+function toast(msg, err = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { t.className = 'toast'; }, err ? 6000 : 2500);
+}
+
+// ---------------------------------------------------------------- formatting
+function ago(ts) {
+  if (!ts || ts.startsWith('0001')) return '—';
+  const s = (Date.now() - new Date(ts).getTime()) / 1000;
+  if (s < 0) return 'in ' + dur(-s);
+  if (s < 45) return 'just now';
+  return dur(s) + ' ago';
+}
+function dur(s) {
+  if (s < 3600) return Math.round(s / 60) + 'm';
+  if (s < 86400) return Math.round(s / 3600) + 'h';
+  return Math.round(s / 86400) + 'd';
+}
+const time = (ts) => `<time class="mono faint" datetime="${esc(ts)}" title="${esc(new Date(ts).toLocaleString())}">${esc(ago(ts))}</time>`;
+
+const SESSION_ST = {
+  running: ['info', 'running'], waiting_input: ['warn', 'waiting for input'], waiting_approval: ['warn', 'waiting for approval'],
+  idle: ['idle', 'idle'], completed: ['ok', 'completed'], failed: ['bad', 'failed'], stopped: ['idle hollow', 'stopped'], unknown: ['idle hollow', 'unknown'],
+};
+function sessionStatus(s) {
+  const [cls, label] = SESSION_ST[s.status] || SESSION_ST.unknown;
+  if (s.kind === 'history' && !s.live) return `<span class="st idle hollow" title="From session history; no live evidence">not running</span>`;
+  if (!s.live) return `<span class="st ${cls} hollow" title="No live evidence since ${esc(s.observed_at)}">last seen ${esc(label)} · ${esc(ago(s.observed_at))}</span>`;
+  return `<span class="st ${cls}" title="Source: ${esc(s.status_source)}; raw: ${esc(s.raw_status)}">${esc(label)}</span>`;
+}
+function stateBadge(stateType, label) {
+  const cls = { started: 'info', unstarted: 'idle', done: 'ok', cancelled: 'idle hollow', backlog: 'idle hollow' }[stateType] || 'idle hollow';
+  return `<span class="st ${cls}">${esc(label || stateType)}</span>`;
+}
+const basis = (b) => b ? `<span class="basis ${esc(b)}" title="${b === 'confirmed' ? 'Fresh from the source' : b === 'inferred' ? 'Derived from indirect evidence' : 'Source not refreshed recently or failing'}">${esc(b)}</span>` : '';
+function who(actor) {
+  if (!actor) return '';
+  if (actor.who === 'me') return `<span class="who me" title="You can act">you</span>`;
+  if (actor.who === 'other') return `<span class="who" title="Someone else">${esc((actor.names || []).join(', '))}</span>`;
+  return `<span class="who" title="Owner unknown">${esc((actor.names || []).join(', ') || 'unknown')}</span>`;
+}
+const prio = (p) => p ? `<span class="prio" title="Priority">P${p}</span>` : '';
+const wsTag = (id) => S.ws === 'all' && id ? `<span class="faint mono">${esc(wsName(id))}</span>` : '';
+const wsName = (id) => (S.boot?.workspaces.find((w) => w.id === id) || {}).name || id;
+const kindIcon = { story: '▸', epic: '◇', project: '▤', pr: '⑂', session: '◎' };
+const ATT_KIND = { blocked: ['bad', 'blocked'], review: ['info', 'review'], ci: ['bad', 'CI failing'], conflict: ['bad', 'conflict'], changes: ['warn', 'changes requested'],
+  claude_request: ['warn', 'Claude prompt'], claude_waiting: ['warn', 'Claude waiting'] };
+
+// ---------------------------------------------------------------- boot
+async function boot() {
+  S.boot = await api('/api/bootstrap');
+  applyTheme(S.boot.theme || localStorage.getItem('theme') || 'system');
+  const sel = S.boot.selected || {};
+  S.ws = sel.workspace && (sel.workspace === 'all' || S.boot.workspaces.some((w) => w.id === sel.workspace)) ? sel.workspace : (S.boot.workspaces.length > 1 ? 'all' : (S.boot.workspaces[0]?.id || 'all'));
+  S.stream = sel.workstream || '';
+  renderSwitcher();
+  await loadOverview();
+  connectEvents();
+  if (!S.boot.workspaces.length) openSettings('workspaces');
+}
+
+function renderSwitcher() {
+  const tabs = [{ id: 'all', name: 'All' }, ...S.boot.workspaces];
+  $('#ws-tabs').innerHTML = tabs.map((w, i) => `<button role="tab" data-ws="${esc(w.id)}" aria-selected="${w.id === S.ws}" title="${esc(w.name)} (${i})">${esc(w.name)}${i < 10 ? `<kbd>${i}</kbd>` : ''}</button>`).join('');
+  const streams = S.boot.workstreams.filter((s) => S.ws === 'all' || s.workspace === S.ws);
+  if (S.stream && !streams.some((s) => s.id === S.stream)) S.stream = '';
+  $('#stream-select').innerHTML = `<option value="">All workstreams</option>` + streams.map((s) => `<option value="${esc(s.id)}" ${s.id === S.stream ? 'selected' : ''}>${esc(s.name)}${S.ws === 'all' ? ' · ' + esc(wsName(s.workspace)) : ''}</option>`).join('');
+}
+
+async function selectWorkspace(id, stream = '') {
+  S.ws = id; S.stream = stream; S.limits = {};
+  renderSwitcher();
+  api('/api/select', { workspace: S.ws, workstream: S.stream }).catch(() => {});
+  await loadOverview();
+}
+
+async function loadOverview() {
+  const q = new URLSearchParams({ ws: S.ws, stream: S.stream });
+  const t0 = performance.now();
+  try {
+    const ov = await api('/api/overview?' + q);
+    S.ov = ov;
+    S.lastVersion = ov.version;
+    render();
+    document.body.dataset.loadMs = Math.round(performance.now() - t0);
+  } catch (e) {
+    banner('Could not load overview: ' + e.message);
+  }
+}
+
+function banner(msg) {
+  const b = $('#banner');
+  b.hidden = !msg;
+  b.textContent = msg || '';
+}
+
+// ---------------------------------------------------------------- render
+function render() {
+  const ov = S.ov;
+  renderSync(ov.sync);
+  list('#attention', ov.attention, attRow, 'Nothing needs your attention.', '#c-att');
+  list('#active-tickets', ov.active_tickets, ticketRow, 'No active tickets.', '#c-active');
+  list('#active-projects', ov.active_projects, projectRow, 'No active projects.', '#c-proj');
+  list('#next-tickets', ov.next_tickets.items, (r, i) => queueRow(r, i, 'tickets'), 'No ready tickets.', '#c-nt');
+  list('#next-tickets-deferred', ov.next_tickets.deferred, (r, i) => queueRow(r, i, 'tickets', true), 'None deferred.', '#c-ntd');
+  list('#next-projects', ov.next_projects.items, (r, i) => queueRow(r, i, 'projects'), 'No upcoming projects.', '#c-np');
+  list('#next-projects-deferred', ov.next_projects.deferred, (r, i) => queueRow(r, i, 'projects', true), 'None deferred.', '#c-npd');
+  list('#tracked-agents', ov.tracked_agents, sessionRows, 'No agents on tracked work.', '#c-ta');
+  list('#other-agents', ov.other_agents, sessionRows, 'No other agents discovered.', '#c-oa');
+  const caps = S.boot.capabilities || {};
+  $('#coverage').textContent = (caps.agents_json ? '' : 'Local discovery unavailable: ' + (caps.agents_error || 'claude CLI not detected') + '. ')
+    + (ov.history_agents ? `${ov.history_agents} sessions from history (not running). ` : '') + (ov.coverage || '');
+  const failing = ov.sync.filter((s) => s.enabled && s.error);
+  banner(failing.length ? `Showing cached data. ${failing.map((s) => `${wsName(s.workspace)}/${s.source}: ${s.error}`).join(' · ')}` : (ov.truncated || []).join(' · '));
+  if (S.selected) { const el = document.querySelector(`[data-key="${CSS.escape(S.selected)}"]`); if (el) el.classList.add('selected'); }
+}
+
+function list(sel, rows, fn, empty, countSel) {
+  const el = $(sel);
+  rows = rows || [];
+  if (countSel) $(countSel).textContent = rows.length ? `(${rows.length})` : '';
+  const limit = S.limits[sel] || 50;
+  if (!rows.length) { el.innerHTML = `<div class="empty">${esc(empty)}</div>`; return; }
+  el.innerHTML = rows.slice(0, limit).map(fn).join('') + (rows.length > limit ? `<button class="more" data-more="${esc(sel)}">Show ${Math.min(50, rows.length - limit)} more of ${rows.length - limit}</button>` : '');
+}
+
+function renderSync(rows) {
+  const by = {};
+  for (const r of rows) (by[r.source] ||= []).push(r);
+  $('#sync-chips').innerHTML = Object.entries(by).map(([src, rs]) => {
+    const en = rs.filter((r) => r.enabled);
+    if (!en.length) return '';
+    const err = en.find((r) => r.error);
+    const running = en.some((r) => r.running);
+    const last = en.map((r) => r.last_success).filter(Boolean).sort()[0];
+    const cls = err ? 'bad' : en.some((r) => r.stale) ? 'warn' : 'ok';
+    const label = running ? 'syncing' : err ? 'error' : en.some((r) => r.stale) ? 'stale' : 'ok';
+    const title = en.map((r) => `${wsName(r.workspace)}: ${r.error ? 'error: ' + r.error : 'ok'} · last success ${r.last_success ? new Date(r.last_success).toLocaleString() : 'never'}`).join('\n');
+    return `<button class="chip" data-sync="${esc(src)}" title="${esc(title)}\nClick to refresh ${esc(src)}"><span class="st ${cls}">${esc(src)}</span><span class="mono faint">${esc(label === 'ok' ? ago(last) : label)}</span></button>`;
+  }).join('');
+}
+
+function attRow(a) {
+  const [cls, label] = ATT_KIND[a.kind] || ['idle', a.kind];
+  const key = 'att:' + a.key;
+  const open = a.item_id ? `data-item="${esc(a.item_id)}"` : a.session_id ? `data-session="${esc(a.session_id)}"` : '';
+  const url = safeURL(a.url);
+  return `<div class="row" tabindex="0" data-key="${esc(key)}" ${open}>
+    <span class="st ${cls}">${esc(label)}</span>
+    <span class="title">${esc(a.title)}</span>
+    <span class="right">${who(a.actor)} ${basis(a.basis)}</span>
+    <span class="sub"><span>${esc(a.reason)}</span><span>→ <strong>${esc(a.action)}</strong></span>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source ↗</a>` : ''}${wsTag(a.workspace)}${time(a.at)}</span>
+  </div>`;
+}
+
+function prMini(p) {
+  return `<span class="mono" title="${esc(p.action.label)} — ${esc(p.action.evidence)}">${esc(p.ref)} <span class="st ${actCls(p.action.code)}">${esc(p.action.label)}</span></span>`;
+}
+function actCls(code) {
+  return { blocked: 'bad', fix_ci: 'bad', resolve_conflicts: 'bad', respond_changes: 'warn', review_requested: 'info', request_review: 'warn', mark_ready: 'idle',
+    await_review: 'idle', ready_to_merge: 'ok', wait_ci: 'idle', open_pr: 'warn', start: 'idle', merge_blocked: 'warn', merged: 'ok' }[code] || 'idle';
+}
+
+function ticketRow(r) {
+  const key = 'item:' + r.id;
+  return `<div class="row" tabindex="0" data-key="${esc(key)}" data-item="${esc(r.id)}">
+    <span class="ref">${esc(r.ref)}</span>
+    <span class="title">${esc(r.title)}</span>
+    <span class="right">${prio(r.priority)} ${stateBadge(r.state_type, r.state)}</span>
+    <span class="sub">
+      <span class="st ${actCls(r.next.code)}" title="${esc(r.next.evidence)}">${esc(r.next.label)}</span>${who(r.next.actor)}
+      ${r.epic ? `<span class="faint">${esc(r.epic.title)}</span>` : ''}
+      ${r.sessions ? `<span class="faint">◎ ${r.sessions}</span>` : ''}
+      <span>${esc((r.owners || []).join(', ') || 'unowned')}</span>
+      ${r.activity ? `<span class="faint">${esc(r.activity)}</span>` : ''}${time(r.updated_at)}${basis(r.basis)}${wsTag(r.workspace)}
+    </span></div>`;
+}
+
+function projectRow(r) {
+  const key = 'item:' + r.id;
+  return `<div class="row" tabindex="0" data-key="${esc(key)}" data-item="${esc(r.id)}">
+    <span class="kind-icon" title="${esc(r.kind)}">${kindIcon[r.kind] || '·'}</span>
+    <span class="title">${esc(r.title)}</span>
+    <span class="right">${stateBadge(r.state_type, r.state)}</span>
+    <span class="sub"><span class="mono">${esc(r.provider)}</span>${r.progress ? `<span>${esc(r.progress)}</span>` : ''}
+      ${(r.mapped || []).map((m) => `<span class="faint" title="Mapped record">⇄ ${esc(m.ref === 'notion' ? 'Notion: ' + m.title : m.ref)}</span>`).join('')}
+      <span>${esc((r.owners || []).join(', '))}</span>${time(r.updated_at)}${basis(r.basis)}${wsTag(r.workspace)}</span></div>`;
+}
+
+function queueRow(r, i, queue, deferred = false) {
+  const key = `q:${queue}:${r.id}`;
+  return `<li class="row" tabindex="0" data-key="${esc(key)}" data-item="${esc(r.id)}" data-queue="${queue}" data-id="${esc(r.id)}">
+    <span class="pos">${deferred ? '⏸' : (r.pinned ? '<span class="pin" title="Pinned">📌</span>' : i + 1)}</span>
+    <span class="title">${r.kind === 'story' ? `<span class="ref">${esc(r.ref)}</span> ` : `<span class="kind-icon">${kindIcon[r.kind] || ''}</span>`}${esc(r.title)}</span>
+    <span class="right">
+      <span class="qbtns" role="group" aria-label="Queue controls">
+        ${deferred ? `<button data-q="undefer" title="Bring back">↩</button>` : `<button data-q="up" title="Move up (Alt+↑)">↑</button><button data-q="down" title="Move down (Alt+↓)">↓</button>
+        <button data-q="pin" title="${r.pinned ? 'Unpin' : 'Pin'} (p)">${r.pinned ? 'unpin' : 'pin'}</button><button data-q="defer" title="Defer one week (d)">defer</button>`}
+        ${r.ranked ? `<button data-q="reset" title="Back to seeded order">reset</button>` : ''}
+      </span>${prio(r.priority)} ${stateBadge(r.state_type, r.state)}</span>
+    <span class="sub">${r.epic ? `<span class="faint">${esc(r.epic.title)}</span>` : ''}<span>${esc((r.owners || []).join(', ') || 'unowned')}</span>
+      ${r.deferred_until ? `<span>until ${esc(new Date(r.deferred_until).toLocaleDateString())}</span>` : ''}${r.ranked ? '<span class="faint">manual order</span>' : ''}${basis(r.basis)}${wsTag(r.workspace)}</span>
+  </li>`;
+}
+
+function sessionRows(s) {
+  return sessionRow(s) + (s.children || []).map((c) => sessionRow(c, true)).join('');
+}
+function sessionRow(s, child = false) {
+  const key = 'sess:' + s.id;
+  const linked = (s.linked_to || []).map((l) => `<span class="mono">${esc(l.ref)}</span>`).join(' ');
+  return `<div class="row${child ? ' child' : ''}" tabindex="0" data-key="${esc(key)}" data-session="${esc(s.id)}">
+    <span class="kind-icon" title="${esc(s.kind)}">${child ? '└' : '◎'}</span>
+    <span class="title">${esc(s.name || s.session_id || s.id)}</span>
+    <span class="right">${s.pending ? `<span class="st warn">${s.pending} pending</span>` : ''}${sessionStatus(s)}</span>
+    <span class="sub"><span class="mono">${esc(s.kind)}</span><span class="mono" title="${esc(s.cwd)}">${esc(shortPath(s.cwd))}</span>
+      ${s.branch ? `<span class="mono">⎇ ${esc(s.branch)}</span>` : ''}${linked}
+      <span class="faint">${esc(s.host)}${s.env ? '/' + esc(s.env) : ''} · ${esc(s.env_reachable)}</span>
+      ${s.controllable ? '<span class="st ok hollow">controllable</span>' : ''}${time(s.last_activity || s.observed_at)}${basis(s.confidence)}</span></div>`;
+}
+const shortPath = (p) => (p || '').replace(/^\/home\/[^/]+/, '~');
+
+// ---------------------------------------------------------------- drawer
+async function openItem(id, push = true) {
+  S.drawer = { type: 'item', id };
+  showDrawer('Loading…');
+  try {
+    const d = await api('/api/item?id=' + encodeURIComponent(id));
+    if (S.drawer?.id !== id) return;
+    renderItem(d);
+  } catch (e) { $('#drawer-body').innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
+  if (push) history.replaceState(null, '', '#item=' + encodeURIComponent(id));
+}
+
+function showDrawer(title) {
+  const d = $('#drawer');
+  d.hidden = false;
+  document.body.classList.add('drawer-open');
+  $('#drawer-title').textContent = title;
+  if (!showDrawer.prev || !d.contains(document.activeElement)) showDrawer.prev = document.activeElement;
+}
+function closeDrawer() {
+  $('#drawer').hidden = true;
+  document.body.classList.remove('drawer-open');
+  S.drawer = null;
+  history.replaceState(null, '', location.pathname);
+  if (showDrawer.prev && document.contains(showDrawer.prev)) showDrawer.prev.focus();
+}
+
+function renderItem(d) {
+  const r = d.row, it = d.item;
+  $('#drawer-title').innerHTML = `<span class="ref">${esc(r.ref)}</span> ${esc(r.title)}`;
+  const n = r.next || {};
+  const prs = (r.prs || []).map((p) => `<div class="card">
+      <div class="line"><a class="mono" href="${esc(safeURL(p.url))}" target="_blank" rel="noopener noreferrer">${esc(p.ref)} ↗</a> ${esc(p.title)}</div>
+      <div class="line"><span class="st ${actCls(p.action.code)}">${esc(p.action.label)}</span>${who(p.action.actor)}${basis(p.action.basis)}
+        <span class="faint">${esc(p.action.evidence)}</span></div>
+      <div class="line faint mono">⎇ ${esc(p.head)} → ${esc(p.base)}${p.stacked_on ? ` (stacked on ${esc(p.stacked_on)})` : ''} · by ${esc(p.author)} · checks ${p.checks.passed}/${p.checks.total} passed${p.checks.failed ? `, ${p.checks.failed} failed` : ''}${p.checks.pending ? `, ${p.checks.pending} pending` : ''} · review ${esc(p.review || 'none')} · link: ${esc(p.origin)}</div>
+    </div>`).join('') || '<p class="faint">No pull requests linked.</p>';
+  const blockers = (d.blocked_by || []).map((b) => `<div class="card"><div class="line"><button class="small" data-item="${esc(b.id)}">${esc(b.ref)}</button> ${esc(b.title)} ${stateBadge(b.state_type, b.state)} ${who({ who: 'other', names: b.owners })}</div></div>`).join('');
+  const refs = (arr) => (arr || []).map((x) => `<li><button class="small" data-item="${esc(x.id)}">${esc(x.ref === 'notion' ? 'Notion' : x.ref)}</button> ${esc(x.title)}${safeURL(x.url) ? ` <a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">↗</a>` : ''}</li>`).join('');
+  const sessions = (d.sessions || []).map((s) => sessionRow(s)).join('') || '<p class="faint">No agent sessions linked.</p>';
+  const sugg = (d.suggested || []).map((l) => `<div class="card"><div class="line">Suggested ${esc(l.kind)}: <span class="mono">${esc(l.other.ref)}</span> ${esc(l.other.title)} <span class="faint">(${esc(l.evidence)})</span>
+      <button class="small" data-link="${esc(JSON.stringify({ src: l.src, dst: l.dst, kind: l.kind, origin: 'manual' }))}">Accept</button>
+      <button class="small" data-link="${esc(JSON.stringify({ src: l.src, dst: l.dst, kind: l.kind, origin: 'rejected' }))}">Reject</button></div></div>`).join('');
+  const manual = (d.links || []).filter((l) => l.origin === 'manual' || l.origin === 'rejected').map((l) => `<li><span class="mono">${esc(l.kind)}</span> ${esc(l.other.ref)} ${esc(l.other.title)} <span class="basis">${esc(l.origin)}</span>
+      <button class="small" data-link="${esc(JSON.stringify({ src: l.src, dst: l.dst, kind: l.kind, origin: '' }))}">Remove</button></li>`).join('');
+  const startBtn = it.kind === 'story' ? `<button class="small" data-start="${esc(it.id)}">Start Claude session for this ticket…</button>` : '';
+  $('#drawer-body').innerHTML = `
+    <div class="next-action ${n.code === 'blocked' ? 'blocked' : ''}"><div class="line"><strong>Next: ${esc(n.label)}</strong> ${who(n.actor)} ${basis(n.basis)}</div>
+      <div class="faint">${esc(n.evidence || '')}</div>${safeURL(n.url) ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''}</div>
+    <h3>Details</h3>
+    <dl class="kv"><dt>State</dt><dd>${stateBadge(r.state_type, r.state)} ${basis(r.basis)}</dd>
+      <dt>Owners</dt><dd>${esc((r.owners || []).join(', ') || 'unowned')}</dd>
+      ${r.epic ? `<dt>Epic</dt><dd><button class="small" data-item="${esc(r.epic.id)}">${esc(r.epic.ref)}</button> ${esc(r.epic.title)}</dd>` : ''}
+      ${r.progress ? `<dt>Progress</dt><dd>${esc(r.progress)}</dd>` : ''}
+      <dt>Workspace</dt><dd>${esc(wsName(r.workspace))}</dd>
+      <dt>Source</dt><dd><a href="${esc(safeURL(r.url))}" target="_blank" rel="noopener noreferrer">${esc(it.provider)} ↗</a> <span class="mono faint">${esc(it.id)}</span></dd>
+      <dt>Updated</dt><dd>${time(r.updated_at)} <span class="faint">synced ${esc(ago(r.synced_at))}</span></dd></dl>
+    ${blockers ? `<h3>Blocked by</h3>${blockers}` : ''}
+    ${d.blocks?.length ? `<h3>Blocks</h3><ul>${refs(d.blocks)}</ul>` : ''}
+    ${it.kind === 'story' ? `<h3>Pull requests (${(r.prs || []).length})</h3>${prs}` : ''}
+    ${(r.mapped || []).length ? `<h3>Mapped records</h3><ul>${refs(r.mapped)}</ul>` : ''}
+    ${(d.notes || []).length ? `<h3>Linked notes</h3><ul>${refs(d.notes)}</ul>` : ''}
+    ${(d.related || []).length ? `<h3>Related</h3><ul>${refs(d.related)}</ul>` : ''}
+    ${(d.stories || []).length ? `<h3>Stories (${d.stories.length})</h3><div class="list">${d.stories.slice(0, 100).map(ticketRow).join('')}</div>` : ''}
+    ${sugg ? `<h3>Suggested links</h3>${sugg}` : ''}
+    <h3>Agent sessions</h3><div class="list">${sessions}</div>${startBtn}
+    ${manual ? `<h3>Your link decisions</h3><ul>${manual}</ul>` : ''}
+    <h3>Add link</h3>
+    <div class="line"><label class="sr" for="link-kind">Link type</label><select id="link-kind">${(it.kind === 'story'
+      ? [['pr', 'Pull request'], ['note', 'Notion page (note)'], ['relates', 'Related ticket']]
+      : [['project', 'Same project (map Notion ⇄ epic)'], ['relates', 'Related']]).map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+      <label class="sr" for="link-item-target">Record</label><input id="link-item-target" type="text" placeholder="ref or title" class="mono">
+      <button class="small" id="btn-link-item" data-src="${esc(it.id)}">Link</button></div>`;
+}
+
+async function linkItem(src) {
+  const kind = $('#link-kind').value, q = $('#link-item-target').value.trim();
+  if (!q) return;
+  const want = { pr: ['pr'], note: ['project'], relates: ['story', 'epic', 'project'], project: ['project', 'epic'] }[kind];
+  const hits = (await api(`/api/search?q=${encodeURIComponent(q)}&ws=all`).catch(() => [])).filter((h) => want.includes(h.type) && h.id !== src);
+  const hit = hits.find((h) => h.ref.toLowerCase() === q.toLowerCase() || h.title.toLowerCase() === q.toLowerCase()) || (hits.length === 1 ? hits[0] : null);
+  if (!hit) { toast(hits.length ? `Ambiguous: ${hits.slice(0, 5).map((h) => h.title).join(' · ')}` : 'No matching record', true); return; }
+  try {
+    await api('/api/links', { src, dst: hit.id, kind, origin: 'manual' });
+    toast('Linked ' + (hit.ref === 'notion' ? hit.title : hit.ref));
+    await loadOverview();
+    openItem(src, false);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openSession(id, push = true) {
+  S.drawer = { type: 'session', id };
+  S.transcriptAfter = 0;
+  showDrawer('Loading…');
+  await refreshSession(true);
+  if (push) history.replaceState(null, '', '#session=' + encodeURIComponent(id));
+}
+
+async function refreshSession(full = false) {
+  const id = S.drawer?.id;
+  if (!id) return;
+  let d;
+  try { d = await api(`/api/session?id=${encodeURIComponent(id)}&after=${full ? 0 : S.transcriptAfter}`); } catch (e) { $('#drawer-body').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  if (S.drawer?.id !== id) return;
+  const s = d.row;
+  if (s.id !== id) { S.drawer.id = s.id; history.replaceState(null, '', '#session=' + encodeURIComponent(s.id)); }
+  const composer = $('#composer-text');
+  const draft = composer ? composer.value : '';
+  const hadFocus = composer && document.activeElement === composer;
+  const oldScroll = $('#transcript');
+  const atBottom = !oldScroll || oldScroll.scrollTop + oldScroll.clientHeight >= oldScroll.scrollHeight - 20;
+  const prevT = full ? '' : (oldScroll ? oldScroll.innerHTML : '');
+  $('#drawer-title').textContent = s.name || s.session_id || s.id;
+  const pending = d.requests.filter((r) => r.state === 'pending');
+  const done = d.requests.filter((r) => r.state !== 'pending').slice(0, 8);
+  const tx = d.transcript.map((t) => `<div class="t ${esc(t.kind)}"><span class="k">${esc(t.kind)}</span>${esc(t.text)}</div>`).join('');
+  if (d.transcript.length) S.transcriptAfter = d.transcript[d.transcript.length - 1].seq;
+  const ctl = s.controllable;
+  const linked = (s.linked_to || []).map((l) => `<li><button class="small" data-item="${esc(l.id)}">${esc(l.ref)}</button> ${esc(l.title)}
+      <button class="small" data-link="${esc(JSON.stringify({ src: l.id, dst: s.id, kind: 'session', origin: 'rejected' }))}" title="Unlink (kept across syncs)">unlink</button></li>`).join('');
+  $('#drawer-body').innerHTML = `
+    <dl class="kv"><dt>Status</dt><dd>${sessionStatus(s)} ${basis(s.confidence)} <span class="faint">observed ${esc(ago(s.observed_at))} via ${esc(s.status_source || '?')}${s.raw_status ? ` (raw: ${esc(s.raw_status)})` : ''}</span></dd>
+      ${s.waiting_for ? `<dt>Waiting for</dt><dd>${esc(s.waiting_for)}</dd>` : ''}
+      <dt>Kind</dt><dd class="mono">${esc(s.kind)} · ${esc(s.provider)}</dd>
+      <dt>Where</dt><dd class="mono">${esc(s.host)} · env ${esc(s.env || '—')} · ${esc(s.env_reachable)}${s.profile ? ' · profile ' + esc(s.profile) : ''}</dd>
+      <dt>Directory</dt><dd class="mono">${esc(s.cwd)}</dd>
+      <dt>Repo / branch</dt><dd class="mono">${esc(s.repo || '—')} ⎇ ${esc(s.branch || '—')}${s.worktree && s.worktree !== s.cwd ? ` · worktree ${esc(s.worktree)}` : ''}</dd>
+      <dt>Session id</dt><dd class="mono">${esc(s.session_id || '—')}${s.pid ? ` · pid ${s.pid}` : ''}</dd>
+      <dt>Started</dt><dd>${time(s.started_at)}</dd></dl>
+    <h3>Linked work</h3>${linked ? `<ul>${linked}</ul>` : '<p class="faint">Not linked.</p>'}
+    <div class="line"><label class="sr" for="link-target">Link to ticket</label><input id="link-target" type="text" placeholder="Link to ticket, e.g. sc-1042" class="mono"> <button class="small" id="btn-link-session">Link</button></div>
+    ${(s.suggested || []).length ? `<p class="faint">Suggested: ${s.suggested.map((x) => esc(x.ref)).join(', ')}</p>` : ''}
+    <h3>Pending (${pending.length})</h3>
+    ${pending.map((r) => requestCard(r, ctl)).join('') || '<p class="faint">Nothing pending.</p>'}
+    <h3>Control</h3>
+    ${ctl ? `<div class="line"><button class="small" data-act="interrupt">Interrupt</button> <button class="small" data-act="close">End dashboard control</button></div>
+      <div class="composer"><label class="sr" for="composer-text">Follow-up message</label><textarea id="composer-text" placeholder="Send a follow-up… (Ctrl+Enter)"></textarea><button class="btn primary" data-act="send">Send</button></div>`
+      : `<div class="unsupported"><strong>Not controllable from the dashboard.</strong> ${esc(s.control_reason || '')}
+        ${safeURL(s.handoff_url) ? `<br><a href="${esc(s.handoff_url)}" target="_blank" rel="noopener noreferrer">Open in Remote Control ↗</a>` : ''}
+        ${s.handoff_cmd ? `<br>Terminal handoff: <code>${esc(s.handoff_cmd)}</code> <button class="small" data-copy="${esc(s.handoff_cmd)}">copy</button>` : ''}
+        ${s.session_id && !s.live && s.provider !== 'demo' ? `<br><button class="small" data-resume="${esc(s.session_id)}" data-cwd="${esc(s.cwd)}">Resume here (dashboard control)…</button>` : ''}
+        <br><span class="faint">Unsupported here: follow-up, approvals and interrupt for sessions owned by another process (no competing writer is opened).</span></div>`}
+    ${done.length ? `<h3>Recent decisions</h3>${done.map((r) => requestCard(r, false)).join('')}` : ''}
+    <h3>Output</h3>
+    ${s.last_output && !tx && !prevT ? `<div class="transcript"><div class="t assistant"><span class="k">last</span>${esc(s.last_output)}</div></div>` : ''}
+    <div class="transcript" id="transcript" aria-live="off">${prevT}${tx}${!prevT && !tx && !s.last_output ? '<div class="t faint">No output captured for this session.</div>' : ''}</div>
+    ${(s.children || []).length ? `<h3>Subagents</h3><div class="list">${s.children.map((c) => sessionRow(c, true)).join('')}</div>` : ''}`;
+  const t = $('#transcript');
+  if (t && atBottom) t.scrollTop = t.scrollHeight;
+  const c2 = $('#composer-text');
+  if (c2) { c2.value = draft; if (hadFocus) c2.focus(); }
+}
+
+function requestCard(r, controllable) {
+  let input = '';
+  try { input = JSON.stringify(r.input, null, 2); } catch { input = ''; }
+  if (r.state !== 'pending') {
+    return `<div class="request done"><div class="line"><span class="st ${r.state === 'allowed' || r.state === 'answered' ? 'ok' : r.state === 'denied' ? 'bad' : 'idle'}">${esc(r.state)}</span> <strong>${esc(r.summary)}</strong></div>
+      <div class="faint">${esc(r.outcome || '')} ${r.decided_at ? '· ' + esc(ago(r.decided_at)) : ''}</div></div>`;
+  }
+  const expires = `<span class="faint mono" title="${esc(r.expires_at)}">expires ${esc(ago(r.expires_at))}</span>`;
+  if (r.origin === 'hook') {
+    return `<div class="request"><div class="line"><span class="st warn">${esc(r.kind)}</span><strong>${esc(r.summary)}</strong></div>
+      <pre>${esc(input)}</pre><div class="unsupported">Observed via hooks. Answer it in the Claude terminal or Remote Control; the dashboard does not decide for sessions it does not control.</div></div>`;
+  }
+  let body = '';
+  if (r.tool === 'AskUserQuestion') {
+    const qs = (r.input && r.input.questions) || [];
+    body = qs.map((q, qi) => `<fieldset><legend>${esc(q.header || 'Question')}: ${esc(q.question)}</legend>
+      ${(q.options || []).map((o, oi) => `<label><input type="${q.multiSelect ? 'checkbox' : 'radio'}" name="q-${esc(r.id)}-${qi}" value="${esc(o.label)}" data-question="${esc(q.question)}"> ${esc(o.label)} <span class="faint">${esc(o.description || '')}</span></label><br>`).join('')}
+      <label>Other: <input type="text" data-other="${esc(q.question)}" data-req="${esc(r.id)}"></label></fieldset>`).join('');
+    return `<div class="request" data-req="${esc(r.id)}"><div class="line"><span class="st warn">question</span>${expires}</div>${body}
+      <div class="actions"><button class="btn primary" data-decide="answer" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Send answer</button>
+      <button class="btn" data-decide="deny" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Decline</button><span class="outcome faint"></span></div></div>`;
+  }
+  return `<div class="request" data-req="${esc(r.id)}"><div class="line"><span class="st warn">approval</span><strong>${esc(r.tool)}</strong>${expires}</div>
+    <pre>${esc(input)}</pre>
+    <div class="actions"><button class="btn primary" data-decide="allow" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Allow once</button>
+    <button class="btn danger" data-decide="deny" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Deny</button>
+    <input type="text" placeholder="Reason (optional, sent with deny)" data-reason="${esc(r.id)}"><span class="outcome faint"></span></div></div>`;
+}
+
+async function decide(btn) {
+  const id = btn.dataset.req, behavior = btn.dataset.decide;
+  const card = btn.closest('.request');
+  const body = { request_id: id, behavior };
+  if (behavior === 'answer') {
+    const answers = {};
+    $$('input[data-question]', card).forEach((i) => { if (i.checked) answers[i.dataset.question] = answers[i.dataset.question] ? answers[i.dataset.question] + ', ' + i.value : i.value; });
+    $$('input[data-other]', card).forEach((i) => { if (i.value.trim()) answers[i.dataset.other] = i.value.trim(); });
+    if (!Object.keys(answers).length) { toast('Choose an answer first', true); return; }
+    body.answers = answers;
+  }
+  if (behavior === 'deny') body.message = ($(`[data-reason="${CSS.escape(id)}"]`, card)?.value || '').trim();
+  $$('button', card).forEach((b) => { b.disabled = true; });
+  const out = $('.outcome', card);
+  if (out) out.textContent = 'Sending…';
+  try {
+    const res = await api('/api/sessions/decide', body);
+    if (out) out.textContent = res.request.outcome;
+    toast(res.request.outcome);
+  } catch (e) {
+    if (out) out.textContent = e.message;
+    toast((e.status === 409 ? 'Duplicate: ' : e.status === 410 ? 'Expired: ' : '') + e.message, true);
+  }
+  setTimeout(() => refreshSession(true), 300);
+}
+
+// ---------------------------------------------------------------- queue actions
+async function queueAction(li, act) {
+  const queue = li.dataset.queue, id = li.dataset.id;
+  const ol = li.parentElement;
+  try {
+    if (act === 'up' || act === 'down') {
+      const ids = $$('li[data-id]', ol).map((x) => x.dataset.id);
+      const i = ids.indexOf(id), j = act === 'up' ? i - 1 : i + 1;
+      if (j < 0 || j >= ids.length) return;
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+      S.selected = `q:${queue}:${id}`;
+      await api('/api/queue/order', { queue, ids });
+    } else if (act === 'pin') {
+      const pinned = !li.querySelector('.pin');
+      await api('/api/queue/flags', { queue, id, pinned });
+    } else if (act === 'defer') {
+      const until = new Date(Date.now() + 7 * 86400e3).toISOString();
+      await api('/api/queue/flags', { queue, id, defer_until: until });
+      toast('Deferred for one week');
+    } else if (act === 'undefer') {
+      await api('/api/queue/flags', { queue, id, defer_until: 'none' });
+    } else if (act === 'reset') {
+      await api('/api/queue/flags', { queue, id, reset_rank: true });
+    }
+    await loadOverview();
+    const el = document.querySelector(`[data-key="${CSS.escape(`q:${queue}:${id}`)}"]`);
+    if (el) el.focus();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- search
+let searchTimer;
+async function doSearch() {
+  const q = $('#search').value.trim();
+  const box = $('#search-results');
+  if (!q) { box.hidden = true; $('#search').setAttribute('aria-expanded', 'false'); return; }
+  const hits = await api(`/api/search?q=${encodeURIComponent(q)}&ws=${encodeURIComponent(S.ws)}`).catch(() => []);
+  S.searchSel = hits.length ? 0 : -1;
+  box.innerHTML = hits.length ? hits.map((h, i) => `<div role="option" id="sr-${i}" aria-selected="${i === 0}" data-${h.type === 'session' ? 'session' : 'item'}="${esc(h.id)}">
+      <span class="kind-icon">${kindIcon[h.type] || '·'}</span><span class="ref">${esc(h.ref)}</span><span>${esc(h.title)}</span><span class="faint">${esc(h.state)}${S.ws === 'all' ? ' · ' + esc(wsName(h.workspace)) : ''}</span></div>`).join('')
+    : '<div class="empty">No matches.</div>';
+  box.hidden = false;
+  $('#search').setAttribute('aria-expanded', 'true');
+}
+function moveSearch(d) {
+  const opts = $$('#search-results [role=option]');
+  if (!opts.length) return;
+  S.searchSel = (S.searchSel + d + opts.length) % opts.length;
+  opts.forEach((o, i) => o.setAttribute('aria-selected', i === S.searchSel));
+  $('#search').setAttribute('aria-activedescendant', opts[S.searchSel].id);
+  opts[S.searchSel].scrollIntoView({ block: 'nearest' });
+}
+function closeSearch() { $('#search-results').hidden = true; $('#search').setAttribute('aria-expanded', 'false'); }
+
+// ---------------------------------------------------------------- live updates
+function connectEvents() {
+  if (S.es || document.hidden) return;
+  const es = new EventSource('/api/events');
+  S.es = es;
+  es.addEventListener('changed', (e) => {
+    if (Number(e.data) === S.lastVersion) return;
+    clearTimeout(S.refetchTimer);
+    S.refetchTimer = setTimeout(() => {
+      loadOverview();
+      if (S.drawer?.type === 'session') refreshSession(false);
+    }, 250);
+  });
+  es.onerror = () => { if (es.readyState === EventSource.CLOSED) { S.es = null; setTimeout(connectEvents, 5000); } };
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { S.es?.close(); S.es = null; } else { connectEvents(); loadOverview(); }
+});
+setInterval(() => { if (!document.hidden && S.ov) loadOverview(); }, 60000); // refresh relative ages and liveness
+
+// ---------------------------------------------------------------- theme
+function applyTheme(t) {
+  const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  localStorage.setItem('theme', t);
+  S.theme = t;
+}
+
+// ---------------------------------------------------------------- modal / settings
+function openModal(title, html) {
+  openModal.prev = document.activeElement;
+  $('#modal-title').textContent = title;
+  $('#modal-body').innerHTML = html;
+  $('#modal').hidden = false;
+  $('#modal-title').focus();
+}
+function closeModal() {
+  $('#modal').hidden = true;
+  if (openModal.prev && document.contains(openModal.prev)) openModal.prev.focus();
+}
+
+const lines = (a) => (a || []).join('\n');
+const splitLines = (s) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+
+async function openSettings(tab = 'workspaces') {
+  S.boot = await api('/api/bootstrap');
+  const tabs = [['workspaces', 'Workspaces'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
+  openModal('Settings', `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div><div id="settings-body"></div>`);
+  renderSettingsTab(tab);
+}
+
+async function renderSettingsTab(tab) {
+  $$('#modal [data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
+  const el = $('#settings-body');
+  if (tab === 'workspaces') {
+    const wsSel = S.settingsWS || S.boot.workspaces[0]?.id || '';
+    const w = S.boot.workspaces.find((x) => x.id === wsSel) || { id: '', name: '', shortcut: {}, github: {}, notion: { sources: [] }, environments: [], identities: [], secrets: {} };
+    const env = (w.environments || [])[0] || { id: 'local', host: 'local', kind: 'local', roots: [], enabled: true };
+    const me = (w.identities || []).find((i) => i.me) || {};
+    const src = w.notion?.sources || [];
+    el.innerHTML = `<div class="line"><label for="ws-pick">Workspace</label> <select id="ws-pick">${S.boot.workspaces.map((x) => `<option value="${esc(x.id)}" ${x.id === w.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="">+ New workspace</option></select>
+      ${w.demo ? '<span class="basis">demo fixtures</span>' : ''}</div>
+      <form id="ws-form" class="form">
+        <label for="f-id">ID</label><input type="text" id="f-id" class="mono" value="${esc(w.id)}" ${w.id ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
+        <label for="f-name">Name</label><input type="text" id="f-name" value="${esc(w.name)}">
+        <label for="f-sync">Sync every (minutes)</label><input type="text" id="f-sync" value="${esc(w.sync_minutes || 5)}">
+        <fieldset class="full"><legend>Shortcut (read-only)</legend><div class="form">
+          <label for="f-sc-en">Enabled</label><input type="checkbox" id="f-sc-en" ${w.shortcut?.enabled ? 'checked' : ''}>
+          <label for="f-sc-tok">API token ${w.secrets?.shortcut ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-sc-tok" placeholder="${w.secrets?.shortcut ? '•••• (leave blank to keep)' : 'Shortcut API token'}" autocomplete="off">
+          <label for="f-sc-owner">Owner (mention name)</label><input type="text" id="f-sc-owner" class="mono" value="${esc(w.shortcut?.owner || '')}">
+          <label for="f-sc-wf">Workflow</label><input type="text" id="f-sc-wf" value="${esc(w.shortcut?.workflow || '')}">
+          <label for="f-sc-ready">Ready states (queue)</label><textarea id="f-sc-ready">${esc(lines(w.shortcut?.ready_states))}</textarea>
+          <label for="f-sc-active">Active states</label><textarea id="f-sc-active">${esc(lines(w.shortcut?.active_states))}</textarea>
+          <label for="f-sc-epic">Upcoming epic states</label><textarea id="f-sc-epic">${esc(lines(w.shortcut?.epic_states))}</textarea>
+          <label for="f-sc-team">Include team stories in active epics</label><input type="checkbox" id="f-sc-team" ${w.shortcut?.include_team ? 'checked' : ''}>
+        </div></fieldset>
+        <fieldset class="full"><legend>GitHub (read-only)</legend><div class="form">
+          <label for="f-gh-en">Enabled</label><input type="checkbox" id="f-gh-en" ${w.github?.enabled ? 'checked' : ''}>
+          <label for="f-gh-tok">Token ${w.secrets?.github ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-gh-tok" placeholder="${w.secrets?.github ? '•••• (leave blank to keep)' : 'Fine-grained token: Pull requests, Checks, Commit statuses, Metadata (read)'}" autocomplete="off">
+          <label for="f-gh-gh">Use <code>gh auth token</code> if no token</label><input type="checkbox" id="f-gh-gh" ${w.github?.use_gh ? 'checked' : ''}>
+          <label for="f-gh-login">My login</label><input type="text" id="f-gh-login" class="mono" value="${esc(w.github?.login || '')}">
+          <label for="f-gh-repos">Repositories (owner/name)</label><textarea id="f-gh-repos" class="mono">${esc(lines(w.github?.repos))}</textarea>
+        </div></fieldset>
+        <fieldset class="full"><legend>Notion (read-only, configured data sources only)</legend><div class="form">
+          <label for="f-no-en">Enabled</label><input type="checkbox" id="f-no-en" ${w.notion?.enabled ? 'checked' : ''}>
+          <label for="f-no-tok">Integration token ${w.secrets?.notion ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-no-tok" placeholder="${w.secrets?.notion ? '•••• (leave blank to keep)' : 'Internal integration secret (read content only)'}" autocomplete="off">
+          <label class="full">Data sources — one per line: <code>data_source_id | name | title prop | status prop | owner prop | priority prop | Shortcut-epic prop | date prop | active values; | next values;</code></label>
+          <textarea id="f-no-src" class="full mono">${esc(src.map((s) => [s.id, s.name, s.title_prop, s.status_prop, s.owner_prop, s.priority_prop, s.epic_prop, s.date_prop, (s.active_values || []).join(';'), (s.next_values || []).join(';')].join(' | ')).join('\n'))}</textarea>
+        </div></fieldset>
+        <fieldset class="full"><legend>Execution environment (primary Linux host)</legend><div class="form">
+          <label for="f-env-id">Environment id</label><input type="text" id="f-env-id" class="mono" value="${esc(env.id)}">
+          <label for="f-env-profile">Claude profile (CLAUDE_CONFIG_DIR; blank = ~/.claude)</label><input type="text" id="f-env-profile" class="mono" value="${esc(env.profile || '')}">
+          <label for="f-env-roots">Allowed checkout roots</label><textarea id="f-env-roots" class="mono">${esc(lines(env.roots))}</textarea>
+          <label for="f-env-en">Enabled</label><input type="checkbox" id="f-env-en" ${env.enabled ? 'checked' : ''}>
+          <p class="full faint">Additional hosts are opt-in: enrol them by installing this dashboard's hooks there with an SSH tunnel to this loopback port. They are observed, never controlled.</p>
+        </div></fieldset>
+        <fieldset class="full"><legend>Identities</legend><div class="form">
+          <label for="f-me-sc">My Shortcut mention name</label><input type="text" id="f-me-sc" class="mono" value="${esc(me.shortcut || '')}">
+          <label for="f-me-gh">My GitHub login</label><input type="text" id="f-me-gh" class="mono" value="${esc(me.github || '')}">
+          <label for="f-me-no">My Notion name</label><input type="text" id="f-me-no" value="${esc(me.notion || '')}">
+        </div></fieldset>
+        <div class="full line"><button class="btn primary" type="submit">Save</button> ${w.id ? `<button class="btn" type="button" id="ws-sync">Sync now</button> <button class="btn danger" type="button" id="ws-delete">Delete workspace</button>` : ''}
+          ${w.demo ? `<button class="btn" type="button" id="ws-demo-fail" title="Simulate an unauthorised GitHub connector">Toggle simulated GitHub failure</button>` : ''}</div>
+      </form>`;
+    $('#ws-pick').onchange = (e) => { S.settingsWS = e.target.value; renderSettingsTab('workspaces'); };
+    $('#ws-form').onsubmit = (e) => { e.preventDefault(); saveWorkspace(w); };
+    $('#ws-sync') && ($('#ws-sync').onclick = () => api('/api/sync', { workspace: w.id }).then(() => toast('Sync started')));
+    $('#ws-delete') && ($('#ws-delete').onclick = async () => {
+      if (!confirm(`Delete workspace “${w.name}” and its cached data, queue order and links? This cannot be undone.`)) return;
+      await api('/api/workspaces/delete', { id: w.id }); S.settingsWS = ''; await reboot(); renderSettingsTab('workspaces');
+    });
+    $('#ws-demo-fail') && ($('#ws-demo-fail').onclick = async () => {
+      S.demoFail = !S.demoFail;
+      await api('/api/demo/fail', { workspace: w.id, provider: 'github', fail: S.demoFail });
+      toast(S.demoFail ? 'GitHub now fails as unauthorised; cached data stays visible' : 'GitHub failure cleared');
+    });
+  } else if (tab === 'workstreams') {
+    const streams = S.boot.workstreams;
+    el.innerHTML = `<p class="faint">A workstream filters a workspace by Shortcut epic ids, labels, repositories, worktree paths or explicit items. Linked PRs, stories and projects follow.</p>
+      ${streams.map((s) => streamForm(s)).join('')}<h3>New workstream</h3>${streamForm({ id: '', workspace: S.boot.workspaces[0]?.id || '', name: '' })}`;
+    $$('.stream-form').forEach((f) => { f.onsubmit = (e) => { e.preventDefault(); saveStream(f); }; });
+    $$('[data-del-stream]').forEach((b) => { b.onclick = async () => { await api('/api/workstreams/delete', { id: b.dataset.delStream }); await reboot(); renderSettingsTab('workstreams'); }; });
+  } else if (tab === 'claude') {
+    const c = S.boot.capabilities || {};
+    const h = S.boot.hooks || {};
+    el.innerHTML = `<dl class="kv"><dt>Claude CLI</dt><dd class="mono">${esc(c.claude_path || 'not found')} ${esc(c.claude_version || '')}</dd>
+      <dt>claude agents --json</dt><dd>${c.agents_json ? '<span class="st ok">available</span>' : `<span class="st bad">unavailable</span> ${esc(c.agents_error || '')}`}</dd>
+      <dt>Agent SDK bridge</dt><dd>${c.bridge ? '<span class="st ok">installed</span>' : `<span class="st bad">unavailable</span> ${esc(c.bridge_reason || '')}`}</dd>
+      <dt>Hooks</dt><dd>${h.installed ? `<span class="st ok">installed</span> (${h.events} handlers in <span class="mono">${esc(h.path)}</span>)` : '<span class="st idle">not installed</span>'} ${h.events_received ? '· events received' : '· no events received yet'}</dd>
+      <dt>Account-wide coverage</dt><dd>${esc(c.account_wide || '')}</dd><dt>Checked</dt><dd>${time(c.checked_at)}</dd></dl>
+      <div class="line"><button class="btn" id="cl-rescan">Re-detect now</button>
+        <button class="btn" id="cl-hooks">${h.installed ? 'Reinstall hooks' : 'Install lifecycle hooks'}</button>
+        ${h.installed ? '<button class="btn" id="cl-unhooks">Remove hooks</button>' : ''}
+        <button class="btn danger" id="cl-clear">Clear cached session content</button></div>
+      <p class="faint">Hooks add http handlers to your Claude user settings (a timestamped backup is written first). They only report lifecycle, permission and subagent events to this loopback dashboard; they never answer prompts and do not block Claude if the dashboard is down.</p>
+      <h3>Capability matrix</h3>
+      <table class="matrix"><thead><tr><th>Session type</th><th>Discovery</th><th>Live status</th><th>Read</th><th>Control</th><th>Browser handoff</th><th>Via</th></tr></thead>
+      <tbody>${(c.matrix || []).map((m) => `<tr><th scope="row">${esc(m.type)}</th><td>${esc(m.discovery)}</td><td>${esc(m.status)}</td><td>${esc(m.read)}</td><td>${esc(m.control)}</td><td>${esc(m.handoff)}</td><td>${esc(m.via)}${m.notes ? `<br><span class="faint">${esc(m.notes)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`;
+    $('#cl-rescan').onclick = async () => { await api('/api/claude/refresh', {}); await reboot(); renderSettingsTab('claude'); };
+    $('#cl-hooks').onclick = async () => {
+      if (!confirm('Add agent-tracker http hooks to your Claude user settings (~/.claude/settings.json)? A backup is written first.')) return;
+      try { const r = await api('/api/hooks/install', {}); toast('Hooks installed in ' + r.path); } catch (e) { toast(e.message, true); }
+      await reboot(); renderSettingsTab('claude');
+    };
+    $('#cl-unhooks') && ($('#cl-unhooks').onclick = async () => { await api('/api/hooks/uninstall', {}); await reboot(); renderSettingsTab('claude'); });
+    $('#cl-clear').onclick = async () => { if (!confirm('Delete cached transcripts, last outputs and decided request inputs?')) return; await api('/api/sessions/clear-content', {}); toast('Cleared cached session content'); };
+  } else if (tab === 'diag') {
+    const d = await api('/api/diagnostics');
+    el.innerHTML = `<pre class="mono">${esc(JSON.stringify(d, null, 2))}</pre>`;
+  } else if (tab === 'keys') {
+    el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['j / k', 'Move selection in a list'],
+      ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['Alt+↑ / Alt+↓', 'Reorder queue item'], ['p', 'Pin / unpin queue item'], ['d', 'Defer queue item one week'], ['r', 'Refresh all sources'],
+      ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+  }
+}
+
+function streamForm(s) {
+  return `<form class="form stream-form card" data-id="${esc(s.id)}">
+    <label>ID</label><input type="text" name="id" class="mono" value="${esc(s.id)}" ${s.id ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
+    <label>Workspace</label><select name="workspace">${S.boot.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === s.workspace ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+    <label>Name</label><input type="text" name="name" value="${esc(s.name)}" required>
+    <label>Shortcut epic ids</label><input type="text" name="epic_ids" class="mono" value="${esc((s.epic_ids || []).join(', '))}">
+    <label>Labels</label><input type="text" name="labels" value="${esc((s.labels || []).join(', '))}">
+    <label>Repositories</label><input type="text" name="repos" class="mono" value="${esc((s.repos || []).join(', '))}">
+    <label>Worktree path prefixes</label><input type="text" name="paths" class="mono" value="${esc((s.paths || []).join(', '))}">
+    <div class="full line"><button class="btn primary" type="submit">${s.id ? 'Save' : 'Add'}</button>${s.id ? ` <button class="btn danger" type="button" data-del-stream="${esc(s.id)}">Delete</button>` : ''}</div></form>`;
+}
+
+async function saveStream(f) {
+  const v = (n) => f.elements[n].value.trim();
+  const s = { id: v('id'), workspace: v('workspace'), name: v('name'), epic_ids: splitLines(v('epic_ids')), labels: splitLines(v('labels')), repos: splitLines(v('repos')), paths: splitLines(v('paths')) };
+  const old = S.boot.workstreams.find((x) => x.id === s.id);
+  if (old) s.item_ids = old.item_ids;
+  try { await api('/api/workstreams', s); toast('Saved'); await reboot(); renderSettingsTab('workstreams'); } catch (e) { toast(e.message, true); }
+}
+
+async function saveWorkspace(prev) {
+  const v = (id) => $('#' + id).value.trim();
+  const c = (id) => $('#' + id).checked;
+  const sources = v('f-no-src').split('\n').map((l) => l.split('|').map((x) => x.trim())).filter((p) => p[0]).map((p) => ({
+    id: p[0], name: p[1] || '', title_prop: p[2] || '', status_prop: p[3] || '', owner_prop: p[4] || '', priority_prop: p[5] || '', epic_prop: p[6] || '', date_prop: p[7] || '',
+    active_values: (p[8] || '').split(';').map((x) => x.trim()).filter(Boolean), next_values: (p[9] || '').split(';').map((x) => x.trim()).filter(Boolean),
+  }));
+  const envs = [...(prev.environments || [])];
+  envs[0] = { ...(envs[0] || {}), id: v('f-env-id') || 'local', host: envs[0]?.host || 'local', kind: 'local', profile: v('f-env-profile'), roots: splitLines(v('f-env-roots')), enabled: c('f-env-en') };
+  const ws = {
+    ...prev, id: v('f-id'), name: v('f-name') || v('f-id'), sync_minutes: Math.max(1, parseInt(v('f-sync'), 10) || 5),
+    shortcut: { ...prev.shortcut, enabled: c('f-sc-en'), owner: v('f-sc-owner'), workflow: v('f-sc-wf'), ready_states: splitLines(v('f-sc-ready')), active_states: splitLines(v('f-sc-active')), epic_states: splitLines(v('f-sc-epic')), include_team: c('f-sc-team') },
+    github: { ...prev.github, enabled: c('f-gh-en'), use_gh: c('f-gh-gh'), login: v('f-gh-login'), repos: splitLines(v('f-gh-repos')) },
+    notion: { enabled: c('f-no-en'), sources },
+    environments: envs,
+    identities: [{ name: 'Me', me: true, shortcut: v('f-me-sc'), github: v('f-me-gh'), notion: v('f-me-no') }],
+  };
+  delete ws.secrets;
+  try {
+    await api('/api/workspaces', ws);
+    for (const [p, f] of [['shortcut', 'f-sc-tok'], ['github', 'f-gh-tok'], ['notion', 'f-no-tok']]) {
+      const t = $('#' + f).value.trim();
+      if (t) await api('/api/secrets', { workspace: ws.id, provider: p, value: t });
+    }
+    toast('Saved. Syncing…');
+    api('/api/sync', { workspace: ws.id }).catch(() => {});
+    S.settingsWS = ws.id;
+    await reboot();
+    renderSettingsTab('workspaces');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function reboot() {
+  S.boot = await api('/api/bootstrap');
+  renderSwitcher();
+  await loadOverview();
+}
+
+function openNewSession(opts = {}) {
+  const envs = [];
+  for (const w of S.boot.workspaces) for (const e of w.environments || []) if (e.enabled && !envs.some((x) => x.id === e.id)) envs.push({ ...e, ws: w.id });
+  const env0 = envs.find((e) => e.ws === (S.ws === 'all' ? envs[0]?.ws : S.ws)) || envs[0];
+  openModal(opts.resume ? 'Resume Claude session' : 'New Claude session', `
+    <form id="ns-form" class="form">
+      <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${esc(e.id)} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
+      <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}" required>
+      ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}
+      <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>
+      <label for="ns-mode">Permission mode</label><select id="ns-mode"><option value="default">default (ask for approvals)</option><option value="acceptEdits">acceptEdits</option><option value="plan">plan</option></select>
+      <p class="full faint">Runs with your Claude settings and permission rules via the Agent SDK. Tool approvals and questions appear here for an explicit decision. The directory must be inside the environment's approved roots.</p>
+      <div class="full"><button class="btn primary" type="submit">${opts.resume ? 'Resume' : 'Start'}</button></div></form>`);
+  $('#ns-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const sel = $('#ns-env').selectedOptions[0];
+    try {
+      const s = await api('/api/sessions/start', { env: $('#ns-env').value, cwd: $('#ns-cwd').value.trim(), prompt: $('#ns-prompt').value, resume: opts.resume || '',
+        permission_mode: $('#ns-mode').value, workspace: sel?.dataset.ws || '', link_item: opts.link || '' });
+      closeModal();
+      toast('Session starting');
+      await loadOverview();
+      openSession(s.id);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+// ---------------------------------------------------------------- events
+document.addEventListener('click', async (e) => {
+  const t = e.target;
+  if (t.closest('a')) return;
+  const ws = t.closest('[data-ws]');
+  if (ws) { selectWorkspace(ws.dataset.ws); return; }
+  const more = t.closest('[data-more]');
+  if (more) { S.limits[more.dataset.more] = (S.limits[more.dataset.more] || 50) + 50; render(); return; }
+  const q = t.closest('[data-q]');
+  if (q) { e.stopPropagation(); queueAction(q.closest('li'), q.dataset.q); return; }
+  const sync = t.closest('[data-sync]');
+  if (sync) { api('/api/sync', { workspace: S.ws, source: sync.dataset.sync }).then(() => toast('Refreshing ' + sync.dataset.sync)).catch((er) => toast(er.message, true)); return; }
+  const dec = t.closest('[data-decide]');
+  if (dec) { decide(dec); return; }
+  const link = t.closest('[data-link]');
+  if (link) { try { await api('/api/links', JSON.parse(link.dataset.link)); toast('Saved'); await loadOverview(); S.drawer?.type === 'item' ? openItem(S.drawer.id, false) : refreshSession(true); } catch (er) { toast(er.message, true); } return; }
+  const copy = t.closest('[data-copy]');
+  if (copy) { navigator.clipboard?.writeText(copy.dataset.copy).then(() => toast('Copied')); return; }
+  const start = t.closest('[data-start]');
+  if (start) { const it = S.ov?.active_tickets.find((x) => x.id === start.dataset.start); openNewSession({ link: start.dataset.start, prompt: it ? `Work on ${it.ref}: ${it.title}` : '' }); return; }
+  const resume = t.closest('[data-resume]');
+  if (resume) { openNewSession({ resume: resume.dataset.resume, cwd: resume.dataset.cwd }); return; }
+  if (t.id === 'btn-link-session') { linkSession(); return; }
+  if (t.id === 'btn-link-item') { linkItem(t.dataset.src); return; }
+  const act = t.closest('[data-act]');
+  if (act && S.drawer?.type === 'session') { sessionAct(act.dataset.act); return; }
+  const tab = t.closest('[data-tab]');
+  if (tab) { renderSettingsTab(tab.dataset.tab); return; }
+  if (t.closest('button') && !t.closest('[data-item],[data-session]')) return;
+  const row = t.closest('[data-item],[data-session]');
+  if (row) {
+    if (row.closest('#search-results')) { closeSearch(); $('#search').value = ''; }
+    selectRow(row);
+    row.dataset.session ? openSession(row.dataset.session) : openItem(row.dataset.item);
+  }
+});
+
+function selectRow(row) {
+  $$('.row.selected').forEach((r) => r.classList.remove('selected'));
+  if (row.dataset.key) { S.selected = row.dataset.key; row.classList.add('selected'); }
+}
+
+async function linkSession() {
+  const q = $('#link-target').value.trim();
+  if (!q) return;
+  const hits = await api(`/api/search?q=${encodeURIComponent(q)}&ws=all`).catch(() => []);
+  const items = hits.filter((h) => h.type !== 'session');
+  const hit = items.find((h) => h.ref.toLowerCase() === q.toLowerCase()) || (items.length === 1 ? items[0] : null);
+  if (!hit) { toast(items.length ? `Ambiguous: ${items.slice(0, 5).map((h) => h.ref).join(', ')}` : 'No matching ticket', true); return; }
+  try {
+    await api('/api/links', { src: hit.id, dst: S.drawer.id, kind: 'session', origin: 'manual' });
+    toast(`Linked to ${hit.ref}`);
+    await loadOverview();
+    refreshSession(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function sessionAct(act) {
+  const id = S.drawer.id;
+  try {
+    if (act === 'send') {
+      const txt = $('#composer-text').value;
+      if (!txt.trim()) return;
+      await api('/api/sessions/send', { id, text: txt });
+      $('#composer-text').value = '';
+    } else if (act === 'interrupt') {
+      await api('/api/sessions/interrupt', { id });
+      toast('Interrupt sent');
+    } else if (act === 'close') {
+      if (!confirm('End dashboard control? The conversation is kept and can be resumed.')) return;
+      await api('/api/sessions/close', { id });
+    }
+    setTimeout(() => refreshSession(false), 300);
+  } catch (e) { toast(e.message, true); }
+}
+
+$('#stream-select').addEventListener('change', (e) => selectWorkspace(S.ws, e.target.value));
+$('#drawer-close').onclick = closeDrawer;
+$('#modal-close').onclick = closeModal;
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
+$('#btn-settings').onclick = () => openSettings();
+$('#btn-theme').onclick = () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; applyTheme(next); api('/api/settings', { theme: next }).catch(() => {}); };
+$('#btn-refresh').onclick = () => api('/api/sync', { workspace: S.ws }).then(() => toast('Refreshing all sources')).catch((e) => toast(e.message, true));
+$('#btn-new-session').onclick = () => openNewSession();
+$('#btn-claude-refresh').onclick = () => api('/api/claude/refresh', {}).then(async (c) => { S.boot.capabilities = c; await loadOverview(); toast('Rescanned'); }).catch((e) => toast(e.message, true));
+$('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
+$('#search').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); moveSearch(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); moveSearch(-1); }
+  else if (e.key === 'Enter') { const o = $$('#search-results [role=option]')[S.searchSel]; if (o) o.click(); }
+  else if (e.key === 'Escape') { closeSearch(); e.target.blur(); }
+});
+$('#search').addEventListener('blur', () => setTimeout(closeSearch, 150));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.ctrlKey && e.target.id === 'composer-text') { sessionAct('send'); return; }
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (S.drawer) closeDrawer(); return; }
+  if (!$('#modal').hidden) {
+    if (e.key === 'Tab') { // keep focus inside the dialog
+      const f = $$('#modal button, #modal input, #modal select, #modal textarea, #modal [tabindex]').filter((x) => !x.disabled && x.offsetParent);
+      if (f.length && e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (f.length && !e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+    }
+    return;
+  }
+  const row = e.target.closest?.('.row');
+  if (row && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && row.dataset.queue) { e.preventDefault(); queueAction(row, e.key === 'ArrowUp' ? 'up' : 'down'); return; }
+  if (row && e.key === 'Enter') { e.preventDefault(); row.click(); return; }
+  if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (row && row.dataset.queue && (e.key === 'p' || e.key === 'd')) { queueAction(row, e.key === 'p' ? 'pin' : 'defer'); return; }
+  const tabs = ['all', ...S.boot.workspaces.map((w) => w.id)];
+  if (/^[0-9]$/.test(e.key) && tabs[+e.key]) { selectWorkspace(tabs[+e.key]); return; }
+  switch (e.key) {
+    case '/': e.preventDefault(); $('#search').focus(); break;
+    case '[': case ']': { const i = tabs.indexOf(S.ws); selectWorkspace(tabs[(i + (e.key === ']' ? 1 : -1) + tabs.length) % tabs.length]); break; }
+    case 's': e.preventDefault(); $('#stream-select').focus(); break;
+    case 'j': case 'k': {
+      const rows = $$('main .row, #drawer .row').filter((r) => r.offsetParent);
+      const i = rows.indexOf(document.activeElement);
+      const n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'j' ? 1 : -1)))];
+      if (n) { n.focus(); selectRow(n); }
+      break;
+    }
+    case 'r': $('#btn-refresh').click(); break;
+    case 't': $('#btn-theme').click(); break;
+    case ',': openSettings(); break;
+    case 'n': openNewSession(); break;
+    case '?': openSettings('keys'); break;
+  }
+});
+
+boot().then(() => {
+  const m = location.hash.match(/^#(item|session)=(.+)$/);
+  if (m) (m[1] === 'item' ? openItem : openSession)(decodeURIComponent(m[2]), false);
+}).catch((e) => banner('Failed to start: ' + e.message));

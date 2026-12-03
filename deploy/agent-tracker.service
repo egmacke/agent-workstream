@@ -1,0 +1,22 @@
+[Unit]
+Description=agent-tracker local workstream dashboard
+Documentation=file://%h/.local/share/agent-tracker/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Paths to node/claude/gh and options (written by install.sh; edit freely).
+EnvironmentFile=-%h/.config/agent-tracker/env
+ExecStart=%h/.local/bin/agent-tracker serve
+Restart=on-failure
+RestartSec=3
+# Logs go to the journal: journalctl --user -u agent-tracker -f
+StandardOutput=journal
+StandardError=journal
+# Runs with your own permissions so configured worktrees and Claude profiles are reachable.
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

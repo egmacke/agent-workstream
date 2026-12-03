@@ -1,0 +1,701 @@
+// Package web serves the browser UI and JSON API.
+package web
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egmacke/agent-tracker/internal/app"
+	"github.com/egmacke/agent-tracker/internal/claude"
+	"github.com/egmacke/agent-tracker/internal/connectors"
+	"github.com/egmacke/agent-tracker/internal/core"
+)
+
+//go:embed static
+var staticFS embed.FS
+
+type Server struct {
+	App       *app.App
+	Log       *slog.Logger
+	Addr      string // listen address actually bound
+	HookToken string
+	Version   string
+	Paths     map[string]string
+	Started   time.Time
+	allowed   map[string]bool // allowed Host / Origin host:port values
+}
+
+func (s *Server) Handler() http.Handler {
+	s.allowed = map[string]bool{}
+	_, port, _ := net.SplitHostPort(s.Addr)
+	host, _, _ := net.SplitHostPort(s.Addr)
+	for _, h := range []string{"127.0.0.1", "localhost", "[::1]", host} {
+		if h != "" && h != "0.0.0.0" && h != "::" {
+			s.allowed[h+":"+port] = true
+		}
+	}
+	if extra := os.Getenv("AGENT_TRACKER_ALLOWED_HOSTS"); extra != "" {
+		for _, h := range strings.Split(extra, ",") {
+			s.allowed[strings.TrimSpace(h)] = true
+		}
+	}
+	mux := http.NewServeMux()
+	sub, _ := fs.Sub(staticFS, "static")
+	files := http.FileServer(http.FS(sub))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, sub, "index.html")
+	})
+	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(files)))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+
+	get := func(p string, h func(http.ResponseWriter, *http.Request)) { mux.HandleFunc("GET "+p, h) }
+	post := func(p string, h func(http.ResponseWriter, *http.Request)) { mux.HandleFunc("POST "+p, s.write(h)) }
+
+	get("/api/bootstrap", s.bootstrap)
+	get("/api/overview", s.overview)
+	get("/api/item", s.item)
+	get("/api/session", s.session)
+	get("/api/search", s.search)
+	get("/api/events", s.events)
+	get("/api/diagnostics", s.diagnostics)
+	get("/api/hooks/snippet", s.hookSnippet)
+
+	post("/api/select", s.selectWS)
+	post("/api/settings", s.settings)
+	post("/api/workspaces", s.saveWorkspace)
+	post("/api/workspaces/delete", s.deleteWorkspace)
+	post("/api/secrets", s.setSecret)
+	post("/api/workstreams", s.saveWorkstream)
+	post("/api/workstreams/delete", s.deleteWorkstream)
+	post("/api/sync", s.sync)
+	post("/api/queue/order", s.queueOrder)
+	post("/api/queue/flags", s.queueFlags)
+	post("/api/links", s.link)
+	post("/api/claude/refresh", s.claudeRefresh)
+	post("/api/sessions/start", s.sessionStart)
+	post("/api/sessions/send", s.sessionSend)
+	post("/api/sessions/interrupt", s.sessionInterrupt)
+	post("/api/sessions/close", s.sessionClose)
+	post("/api/sessions/decide", s.sessionDecide)
+	post("/api/sessions/clear-content", s.clearContent)
+	post("/api/hooks/install", s.hooksInstall)
+	post("/api/hooks/uninstall", s.hooksUninstall)
+	post("/api/demo/fail", s.demoFail)
+	mux.HandleFunc("POST /hooks/claude", s.hook)
+
+	return s.guard(mux)
+}
+
+func cacheStatic(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		h.ServeHTTP(w, r)
+	})
+}
+
+// guard rejects requests whose Host is not an expected loopback name
+// (DNS-rebinding protection) and sets security headers.
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowed[r.Host] {
+			http.Error(w, "host not allowed", http.StatusMisdirectedRequest)
+			return
+		}
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// write protects browser writes: same-origin Origin header plus a custom
+// header (forces a CORS preflight that is never granted cross-origin).
+func (s *Server) write(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		o := r.Header.Get("Origin")
+		u, err := url.Parse(o)
+		if o == "" || err != nil || !s.allowed[u.Host] || u.Host != r.Host {
+			http.Error(w, "cross-origin write refused", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("X-Agent-Tracker") != "1" {
+			http.Error(w, "missing X-Agent-Tracker header", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		h(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	switch {
+	case errors.Is(err, claude.ErrConflict):
+		status = http.StatusConflict
+	case errors.Is(err, claude.ErrExpired):
+		status = http.StatusGone
+	case errors.Is(err, claude.ErrNotAllowed):
+		status = http.StatusForbidden
+	case errors.Is(err, claude.ErrUnsupported):
+		status = http.StatusNotImplemented
+	}
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(r.Body)
+	return dec.Decode(v)
+}
+
+// ---- reads ----
+
+type wsView struct {
+	core.Workspace
+	Secrets map[string]bool `json:"secrets"`
+}
+
+func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
+	st := s.App.Store
+	wss, _ := st.Workspaces()
+	views := make([]wsView, 0, len(wss))
+	for _, x := range wss {
+		views = append(views, wsView{Workspace: x, Secrets: st.SecretSet(x.ID)})
+	}
+	streams, _ := st.Workstreams("")
+	writeJSON(w, 200, map[string]any{
+		"workspaces": views, "workstreams": streams,
+		"selected": map[string]string{"workspace": st.Setting("sel.workspace"), "workstream": st.Setting("sel.workstream")},
+		"theme":    st.Setting("theme"), "capabilities": s.App.Claude.Capabilities(), "host": s.App.Claude.Host(),
+		"demo": s.App.Cfg.Demo, "version": s.Version, "hooks": hookStatus(s.App),
+	})
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	ws := r.URL.Query().Get("ws")
+	if ws == "" {
+		ws = app.AllWorkspaces
+	}
+	b, err := s.App.OverviewJSON(ws, r.URL.Query().Get("stream"))
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(b)
+}
+
+func (s *Server) item(w http.ResponseWriter, r *http.Request) {
+	d, err := s.App.ItemDetail(r.URL.Query().Get("id"))
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, d)
+}
+
+func (s *Server) session(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	d, err := s.App.SessionDetail(r.URL.Query().Get("id"), after)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, d)
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.App.Search(r.URL.Query().Get("q"), r.URL.Query().Get("ws"), 40))
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	ch := s.App.Hub.Subscribe()
+	defer s.App.Hub.Unsubscribe(ch)
+	fmt.Fprintf(w, "retry: 3000\nevent: hello\ndata: %d\n\n", s.App.Store.Version())
+	fl.Flush()
+	ping := time.NewTicker(30 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev := <-ch:
+			fmt.Fprintf(w, "event: %s\ndata: %d\n\n", ev, s.App.Store.Version())
+			fl.Flush()
+		case <-ping.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		}
+	}
+}
+
+func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	statuses, _ := s.App.Store.SyncStatuses()
+	writeJSON(w, 200, map[string]any{
+		"version": s.Version, "uptime_s": int(time.Since(s.Started).Seconds()), "rss_mib": float64(selfRSSKB()) / 1024,
+		"go_heap_mib": float64(ms.HeapAlloc) / (1 << 20), "goroutines": runtime.NumGoroutine(),
+		"paths": s.Paths, "listen": s.Addr, "claude": s.App.Claude.Capabilities(), "integration_overhead": s.App.Claude.Overhead(),
+		"sync": statuses, "hooks": hookStatus(s.App),
+	})
+}
+
+// ---- writes ----
+
+func (s *Server) selectWS(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Workspace, Workstream string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	_ = s.App.Store.SetSetting("sel.workspace", b.Workspace)
+	_ = s.App.Store.SetSetting("sel.workstream", b.Workstream)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Theme string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	if b.Theme == "dark" || b.Theme == "light" || b.Theme == "system" {
+		_ = s.App.Store.SetSetting("theme", b.Theme)
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func validID(id string) bool {
+	if id == "" || len(id) > 64 || id == app.AllWorkspaces {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) saveWorkspace(w http.ResponseWriter, r *http.Request) {
+	var ws core.Workspace
+	if err := decode(r, &ws); err != nil {
+		fail(w, err)
+		return
+	}
+	if !validID(ws.ID) {
+		fail(w, errors.New("workspace id must be lowercase letters, digits, - or _"))
+		return
+	}
+	for i := range ws.Environments {
+		e := &ws.Environments[i]
+		if e.Kind == "" {
+			e.Kind = "local"
+		}
+		if e.Kind != "local" && e.Enabled {
+			fail(w, errors.New("only local environments can be enabled in this release; remote hosts enrol by sending hooks"))
+			return
+		}
+	}
+	if err := s.App.Store.SaveWorkspace(ws); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Store.Audit("workspace.save", ws.ID)
+	s.App.Changed()
+	writeJSON(w, 200, ws)
+}
+
+func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.App.Store.DeleteWorkspace(b.ID); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Changed()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) setSecret(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Workspace, Provider, Value string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	if b.Provider != "shortcut" && b.Provider != "github" && b.Provider != "notion" {
+		fail(w, errors.New("unknown provider"))
+		return
+	}
+	if _, ok := s.App.Store.Workspace(b.Workspace); !ok {
+		fail(w, errors.New("unknown workspace"))
+		return
+	}
+	if err := s.App.Store.SetSecret(b.Workspace, b.Provider, strings.TrimSpace(b.Value)); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Store.Audit("secret.set", b.Workspace+"/"+b.Provider)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) saveWorkstream(w http.ResponseWriter, r *http.Request) {
+	var ws core.Workstream
+	if err := decode(r, &ws); err != nil {
+		fail(w, err)
+		return
+	}
+	if !validID(ws.ID) || !validID(ws.Workspace) {
+		fail(w, errors.New("invalid workstream or workspace id"))
+		return
+	}
+	if err := s.App.Store.SaveWorkstream(ws); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Changed()
+	writeJSON(w, 200, ws)
+}
+
+func (s *Server) deleteWorkstream(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	_ = s.App.Store.DeleteWorkstream(b.ID)
+	s.App.Changed()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Workspace, Source string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	var targets [][2]string
+	wss, _ := s.App.Store.Workspaces()
+	for _, ws := range wss {
+		if b.Workspace != "" && b.Workspace != app.AllWorkspaces && ws.ID != b.Workspace {
+			continue
+		}
+		for _, src := range app.Sources {
+			if b.Source == "" || b.Source == src {
+				targets = append(targets, [2]string{ws.ID, src})
+			}
+		}
+	}
+	for _, t := range targets {
+		t := t
+		go func() { _ = s.App.SyncNow(context.Background(), t[0], t[1]) }()
+	}
+	writeJSON(w, 202, map[string]int{"started": len(targets)})
+}
+
+func (s *Server) queueOrder(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Queue string   `json:"queue"`
+		IDs   []string `json:"ids"`
+	}
+	if err := decode(r, &b); err != nil || (b.Queue != "tickets" && b.Queue != "projects") || len(b.IDs) > 2000 {
+		fail(w, errors.New("bad queue order"))
+		return
+	}
+	if err := s.App.Store.SetQueueOrder(b.Queue, "", b.IDs); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Changed()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) queueFlags(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Queue      string `json:"queue"`
+		ID         string `json:"id"`
+		Pinned     *bool  `json:"pinned"`
+		DeferUntil string `json:"defer_until"` // RFC3339, "" = no change, "none" = clear
+		Reset      bool   `json:"reset_rank"`
+	}
+	if err := decode(r, &b); err != nil || (b.Queue != "tickets" && b.Queue != "projects") || b.ID == "" {
+		fail(w, errors.New("bad queue flags"))
+		return
+	}
+	var until *time.Time
+	switch b.DeferUntil {
+	case "":
+	case "none":
+		t := time.Time{}
+		until = &t
+	default:
+		t, err := time.Parse(time.RFC3339, b.DeferUntil)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		until = &t
+	}
+	if err := s.App.Store.SetQueueFlags(b.Queue, b.ID, b.Pinned, until, b.Reset); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Changed()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) link(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Workspace string `json:"workspace"`
+		Src       string `json:"src"`
+		Dst       string `json:"dst"`
+		Kind      string `json:"kind"`
+		Origin    string `json:"origin"` // manual | rejected | "" (remove)
+		Evidence  string `json:"evidence"`
+	}
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	switch b.Kind {
+	case core.LinkSession, core.LinkPR, core.LinkProject, core.LinkNote, core.LinkRelates, core.LinkEpic:
+	default:
+		fail(w, errors.New("unsupported link kind"))
+		return
+	}
+	if b.Origin != core.OriginManual && b.Origin != core.OriginRejected && b.Origin != "" {
+		fail(w, errors.New("origin must be manual, rejected or empty"))
+		return
+	}
+	if b.Src == "" || b.Dst == "" {
+		fail(w, errors.New("src and dst required"))
+		return
+	}
+	if b.Workspace == "" {
+		if it, ok := s.App.Store.Item(b.Src); ok {
+			b.Workspace = it.Workspace
+		}
+	}
+	if b.Evidence == "" {
+		b.Evidence = "linked in dashboard"
+	}
+	if err := s.App.Store.SetManualLink(b.Workspace, core.Link{Src: b.Src, Dst: b.Dst, Kind: b.Kind, Evidence: b.Evidence}, b.Origin); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Store.Audit("link."+firstNonEmpty(b.Origin, "remove"), b.Src+" -> "+b.Dst)
+	s.App.Changed()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func (s *Server) claudeRefresh(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	s.App.Claude.Refresh(ctx)
+	writeJSON(w, 200, s.App.Claude.Capabilities())
+}
+
+func (s *Server) sessionStart(w http.ResponseWriter, r *http.Request) {
+	var o claude.StartOpts
+	if err := decode(r, &o); err != nil {
+		fail(w, err)
+		return
+	}
+	sess, err := s.App.Claude.Start(o)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, sess)
+}
+
+func (s *Server) sessionSend(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID, Text string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.App.Claude.Send(b.ID, b.Text); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) sessionInterrupt(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.App.Claude.Interrupt(b.ID); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) sessionClose(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.App.Claude.Close(b.ID); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) sessionDecide(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		RequestID string `json:"request_id"`
+		claude.Decision
+	}
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	req, err := s.App.Claude.Decide(b.RequestID, b.Decision)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		status := 400
+		switch {
+		case errors.Is(err, claude.ErrConflict):
+			status = 409
+		case errors.Is(err, claude.ErrExpired):
+			status = 410
+		case errors.Is(err, claude.ErrUnsupported):
+			status = 501
+		case errors.Is(err, claude.ErrNotAllowed):
+			status = 403
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error(), "request": req})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"request": req})
+}
+
+func (s *Server) clearContent(w http.ResponseWriter, r *http.Request) {
+	if err := s.App.Store.ClearSessionContent(); err != nil {
+		fail(w, err)
+		return
+	}
+	s.App.Store.Audit("sessions.clear-content", "")
+	s.App.Changed()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) demoFail(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Workspace, Provider string
+		Fail                bool
+	}
+	if err := decode(r, &b); err != nil || !s.App.Cfg.Demo {
+		fail(w, errors.New("demo mode only"))
+		return
+	}
+	connectors.DemoFailures.Lock()
+	connectors.DemoFailures.M[b.Workspace+"/"+b.Provider] = b.Fail
+	connectors.DemoFailures.Unlock()
+	go func() { _ = s.App.SyncNow(context.Background(), b.Workspace, b.Provider) }()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---- hooks ----
+
+func (s *Server) hook(w http.ResponseWriter, r *http.Request) {
+	tok := r.Header.Get("X-Agent-Tracker-Token")
+	if s.HookToken == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(s.HookToken)) != 1 {
+		http.Error(w, "bad token", http.StatusUnauthorized)
+		return
+	}
+	var ev claude.HookEvent
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&ev); err != nil {
+		http.Error(w, "bad body", 400)
+		return
+	}
+	host := r.Header.Get("X-Agent-Tracker-Host")
+	if !validHost(host) {
+		host = ""
+	}
+	s.App.Claude.HandleHook(ev, host, strings.TrimSpace(r.Header.Get("X-Remote-Control-Session")))
+	// Empty JSON object: no decision, Claude's normal permission flow continues.
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, "{}")
+}
+
+func validHost(h string) bool {
+	if h == "" || len(h) > 100 {
+		return false
+	}
+	for _, c := range h {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func selfRSSKB() int64 {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "VmRSS:") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				n, _ := strconv.ParseInt(f[1], 10, 64)
+				return n
+			}
+		}
+	}
+	return 0
+}
