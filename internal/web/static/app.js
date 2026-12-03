@@ -1,4 +1,6 @@
 // agent-tracker browser client. No framework, no build step.
+import { initFlow, showView, refresh as refreshFlowView, currentView } from './flow.js';
+
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -82,7 +84,11 @@ async function boot() {
   S.ws = sel.workspace && (sel.workspace === 'all' || S.boot.workspaces.some((w) => w.id === sel.workspace)) ? sel.workspace : (S.boot.workspaces.length > 1 ? 'all' : (S.boot.workspaces[0]?.id || 'all'));
   S.stream = sel.workstream || '';
   renderSwitcher();
+  initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws });
   await loadOverview();
+  const ep = location.hash.match(/^#epic=(.+)$/);
+  await showView(ep ? 'const' : currentView(), ep ? { id: decodeURIComponent(ep[1]) } : {});
+  S.flowReady = true;
   connectEvents();
   oauthReturn();
   if (!S.boot.workspaces.length) openSettings('workspaces');
@@ -112,6 +118,7 @@ async function loadOverview() {
     S.ov = ov;
     S.lastVersion = ov.version;
     render();
+    if (S.flowReady && currentView() !== 'lists') refreshFlowView();
     document.body.dataset.loadMs = Math.round(performance.now() - t0);
   } catch (e) {
     banner('Could not load overview: ' + e.message);
@@ -834,7 +841,7 @@ async function renderSettingsTab(tab) {
     const d = await api('/api/diagnostics');
     el.innerHTML = `<pre class="mono">${esc(JSON.stringify(d, null, 2))}</pre>`;
   } else if (tab === 'keys') {
-    el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['j / k', 'Move selection in a list'],
+    el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['v', 'Switch between flow and list views'], ['j / k', 'Move selection in a list'],
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['Alt+↑ / Alt+↓', 'Reorder queue item'], ['p', 'Pin / unpin queue item'], ['d', 'Defer queue item one week'], ['r', 'Refresh all sources'],
       ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
@@ -1111,6 +1118,8 @@ function openNewSession(opts = {}) {
 document.addEventListener('click', async (e) => {
   const t = e.target;
   if (t.closest('a')) return;
+  const view = t.closest('[data-view]');
+  if (view) { showView(view.dataset.view); return; }
   const ws = t.closest('[data-ws]');
   if (ws) { selectWorkspace(ws.dataset.ws); return; }
   const more = t.closest('[data-more]');
@@ -1230,6 +1239,7 @@ document.addEventListener('keydown', (e) => {
       if (n) { n.focus(); selectRow(n); }
       break;
     }
+    case 'v': showView(currentView() === 'lists' ? 'flow' : 'lists'); break;
     case 'r': $('#btn-refresh').click(); break;
     case 't': $('#btn-theme').click(); break;
     case ',': openSettings(); break;

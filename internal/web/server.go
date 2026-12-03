@@ -104,6 +104,8 @@ func (s *Server) buildMux() *http.ServeMux {
 
 	get("/api/bootstrap", s.bootstrap)
 	get("/api/overview", s.overview)
+	get("/api/flow", s.flow)
+	get("/api/constellation", s.constellation)
 	get("/api/item", s.item)
 	get("/api/session", s.session)
 	get("/api/search", s.search)
