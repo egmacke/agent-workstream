@@ -82,6 +82,12 @@ type StoryData struct {
 	WorkflowID   string   `json:"workflow_id,omitempty"`
 	Description  string   `json:"description,omitempty"` // truncated
 	PriorityName string   `json:"priority_name,omitempty"`
+	// External: synced only because it blocks a synced story (another
+	// team's work); shown as a blocker, never in the user's own lists.
+	External        bool      `json:"external,omitempty"`
+	LatestComment   string    `json:"latest_comment,omitempty"`
+	LatestCommentBy string    `json:"latest_comment_by,omitempty"`
+	LatestCommentAt time.Time `json:"latest_comment_at,omitzero"`
 }
 
 // PRData is the Data payload for GitHub pull requests.

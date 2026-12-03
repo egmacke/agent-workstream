@@ -2,9 +2,11 @@ package connectors
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +20,9 @@ const (
 	shortcutMaxDetail     = 300
 	shortcutMaxTeamEpics  = 50
 	shortcutDetailWorkers = 4
+	// shortcutMaxBlockers bounds the extra stories fetched per sync because
+	// they block a synced story without being synced themselves.
+	shortcutMaxBlockers = 40
 )
 
 // Shortcut reads stories and epics from the Shortcut REST API v3.
@@ -52,6 +57,14 @@ type scStoryLink struct {
 	Verb      string `json:"verb"`
 	SubjectID int64  `json:"subject_id"`
 	ObjectID  int64  `json:"object_id"`
+	CreatedAt string `json:"created_at"`
+}
+
+type scComment struct {
+	Text      string `json:"text"`
+	AuthorID  string `json:"author_id"`
+	CreatedAt string `json:"created_at"`
+	Deleted   bool   `json:"deleted"`
 }
 
 type scStory struct {
@@ -81,6 +94,7 @@ type scStory struct {
 		BranchName string `json:"branch_name"`
 	} `json:"pull_requests"`
 	StoryLinks   *[]scStoryLink `json:"story_links"`
+	Comments     []scComment    `json:"comments"`
 	CustomFields []struct {
 		FieldID string `json:"field_id"`
 		ValueID string `json:"value_id"`
@@ -251,6 +265,10 @@ func (s *Shortcut) Sync(ctx context.Context, ws core.Workspace, token, cursor st
 	if err := s.fillDetails(ctx, token, st, stories); err != nil {
 		return core.Snapshot{}, err
 	}
+	external, err := s.fetchBlockers(ctx, token, seen, &stories)
+	if err != nil {
+		return core.Snapshot{}, err
+	}
 
 	now := time.Now()
 	snap := core.Snapshot{Kinds: []string{core.KindStory, core.KindEpic}}
@@ -264,7 +282,9 @@ func (s *Shortcut) Sync(ctx context.Context, ws core.Workspace, token, cursor st
 		linkSeen[key] = true
 		l.Workspace = ws.ID
 		l.Origin = core.OriginProvider
-		l.CreatedAt = now
+		if l.CreatedAt.IsZero() {
+			l.CreatedAt = now
+		}
 		snap.Links = append(snap.Links, l)
 	}
 	storyID := func(id int64) string {
@@ -277,6 +297,9 @@ func (s *Shortcut) Sync(ctx context.Context, ws core.Workspace, token, cursor st
 	referencedEpics := map[int64]bool{}
 	for _, sty := range stories {
 		it := st.storyItem(sty, now)
+		if external[sty.ID] {
+			it.Data = withExternal(it.Data)
+		}
 		snap.Items = append(snap.Items, it)
 		if it.UpdatedAt.After(maxUpdated) {
 			maxUpdated = it.UpdatedAt
@@ -289,7 +312,7 @@ func (s *Shortcut) Sync(ctx context.Context, ws core.Workspace, token, cursor st
 			for _, l := range *sty.StoryLinks {
 				switch l.Verb {
 				case "blocks":
-					addLink(core.Link{Src: storyID(l.SubjectID), Dst: storyID(l.ObjectID), Kind: core.LinkBlocks, Evidence: "Shortcut story link: blocks"})
+					addLink(core.Link{Src: storyID(l.SubjectID), Dst: storyID(l.ObjectID), Kind: core.LinkBlocks, Evidence: "Shortcut story link: blocks", CreatedAt: parseTime(l.CreatedAt)})
 				case "relates to", "duplicates":
 					addLink(core.Link{Src: storyID(l.SubjectID), Dst: storyID(l.ObjectID), Kind: core.LinkRelates, Evidence: "Shortcut story link: " + l.Verb})
 				}
@@ -360,6 +383,63 @@ func (s *Shortcut) nextURL(next, query string) (string, error) {
 	}
 	// Bare token.
 	return "/search/stories?" + url.Values{"query": {query}, "page_size": {"25"}, "detail": {"full"}, "next": {next}}.Encode(), nil
+}
+
+// fetchBlockers fetches stories that block a synced, unfinished story but
+// were not synced themselves (another team's work, or not assigned to
+// anyone here), so the dashboard can say what the blocker is, who owns it
+// and how it is going. They are marked external: shown as blockers only,
+// never as the user's own work.
+func (s *Shortcut) fetchBlockers(ctx context.Context, token string, seen map[int64]bool, stories *[]*scStory) (map[int64]bool, error) {
+	var need []int64
+	want := map[int64]bool{}
+	for _, sty := range *stories {
+		if sty.Completed || sty.StoryLinks == nil {
+			continue
+		}
+		for _, l := range *sty.StoryLinks {
+			if l.Verb == "blocks" && l.ObjectID == sty.ID && !seen[l.SubjectID] && !want[l.SubjectID] {
+				want[l.SubjectID] = true
+				need = append(need, l.SubjectID)
+			}
+		}
+	}
+	sort.Slice(need, func(i, j int) bool { return need[i] < need[j] })
+	if len(need) > shortcutMaxBlockers {
+		need = need[:shortcutMaxBlockers]
+	}
+	got := make([]*scStory, len(need))
+	err := forEach(ctx, len(need), shortcutDetailWorkers, func(ctx context.Context, i int) error {
+		var full scStory
+		if err := s.get(ctx, token, fmt.Sprintf("/stories/%d", need[i]), &full); err != nil {
+			if errors.Is(err, ErrUnauthorized) || ctx.Err() != nil {
+				return err
+			}
+			return nil // deleted or not visible: stays "not synced"
+		}
+		got[i] = &full
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	external := map[int64]bool{}
+	for _, sty := range got {
+		if sty == nil || sty.ID == 0 || seen[sty.ID] {
+			continue
+		}
+		seen[sty.ID] = true
+		external[sty.ID] = true
+		*stories = append(*stories, sty)
+	}
+	return external, nil
+}
+
+func withExternal(data json.RawMessage) json.RawMessage {
+	var d core.StoryData
+	_ = json.Unmarshal(data, &d)
+	d.External = true
+	return mustJSON(d)
 }
 
 // fillDetails fetches full stories for non-done search results that lack
@@ -449,6 +529,19 @@ func (st *scSync) storyItem(sty *scStory, now time.Time) core.Item {
 	}
 	if sty.EpicID != nil {
 		d.EpicID = strconv.FormatInt(*sty.EpicID, 10)
+	}
+	// The latest comment says how a blocker is going without opening it.
+	var last *scComment
+	for i := range sty.Comments {
+		c := &sty.Comments[i]
+		if !c.Deleted && strings.TrimSpace(c.Text) != "" && (last == nil || c.CreatedAt > last.CreatedAt) {
+			last = c
+		}
+	}
+	if last != nil {
+		d.LatestComment = Truncate(strings.Join(strings.Fields(last.Text), " "), 200)
+		d.LatestCommentBy = st.members[last.AuthorID]
+		d.LatestCommentAt = parseTime(last.CreatedAt)
 	}
 	if sty.WorkflowID != 0 {
 		d.WorkflowID = strconv.FormatInt(sty.WorkflowID, 10)
