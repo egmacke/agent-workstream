@@ -9,6 +9,7 @@ import (
 
 	"github.com/egmacke/agent-tracker/internal/connectors"
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/oauth"
 )
 
 // ErrWritesOff: the workspace has not enabled changes for this provider.
@@ -40,33 +41,29 @@ func (a *App) writer(ws core.Workspace, source string) (connectors.Writer, error
 }
 
 // itemFor loads an item and everything needed to change it.
-func (a *App) itemFor(id string) (core.Item, core.Workspace, connectors.Writer, string, error) {
+func (a *App) itemFor(id string) (core.Item, core.Workspace, connectors.Writer, error) {
 	it, ok := a.Store.Item(id)
 	if !ok {
-		return it, core.Workspace{}, nil, "", errors.New("unknown item")
+		return it, core.Workspace{}, nil, errors.New("unknown item")
 	}
 	ws, ok := a.Store.Workspace(it.Workspace)
 	if !ok {
-		return it, ws, nil, "", errors.New("unknown workspace")
+		return it, ws, nil, errors.New("unknown workspace")
 	}
 	if !enabled(ws, it.Provider) {
-		return it, ws, nil, "", fmt.Errorf("%s is not enabled for this workspace", it.Provider)
+		return it, ws, nil, fmt.Errorf("%s is not enabled for this workspace", it.Provider)
 	}
 	w, err := a.writer(ws, it.Provider)
 	if err != nil {
-		return it, ws, nil, "", err
+		return it, ws, nil, err
 	}
-	tok := a.token(ws, it.Provider)
-	if tok == "" {
-		return it, ws, nil, "", errors.New("no credentials configured for " + it.Provider)
-	}
-	return it, ws, w, tok, nil
+	return it, ws, w, nil
 }
 
 // ItemActions lists what the user can change on an item now. When writes
 // are off it returns none, with the reason.
 func (a *App) ItemActions(ctx context.Context, id string) ([]connectors.ActionSpec, string, error) {
-	it, ws, w, tok, err := a.itemFor(id)
+	it, ws, w, err := a.itemFor(id)
 	if err != nil {
 		return nil, "", err
 	}
@@ -75,7 +72,11 @@ func (a *App) ItemActions(ctx context.Context, id string) ([]connectors.ActionSp
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	specs, err := w.Actions(ctx, ws, tok, it)
+	var specs []connectors.ActionSpec
+	tok, err := a.withCredential(ctx, ws, it.Provider, func(tok string) (err error) {
+		specs, err = w.Actions(ctx, ws, tok, it)
+		return err
+	})
 	if err != nil {
 		return nil, "", errors.New(redact(err.Error(), tok))
 	}
@@ -85,7 +86,7 @@ func (a *App) ItemActions(ctx context.Context, id string) ([]connectors.ActionSp
 // ItemAction applies one change, records it in the audit log and resyncs
 // the provider so the dashboard shows the result.
 func (a *App) ItemAction(ctx context.Context, id string, act connectors.Action) (connectors.Result, error) {
-	it, ws, w, tok, err := a.itemFor(id)
+	it, ws, w, err := a.itemFor(id)
 	if err != nil {
 		return connectors.Result{}, err
 	}
@@ -94,7 +95,13 @@ func (a *App) ItemAction(ctx context.Context, id string, act connectors.Action) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	res, err := w.Write(ctx, ws, tok, it, act)
+	// A 401 on a write is retried with a renewed token: the provider
+	// refused the request before acting on it.
+	var res connectors.Result
+	tok, err := a.withCredential(ctx, ws, it.Provider, func(tok string) (err error) {
+		res, err = w.Write(ctx, ws, tok, it, act)
+		return err
+	})
 	detail := fmt.Sprintf("%s %s %s %s", ws.ID, it.Provider, it.Ref, act.Kind)
 	switch act.Kind {
 	case "comment", "approve", "request_changes":
@@ -186,16 +193,6 @@ func (a *App) Setup(ctx context.Context, wsID string, in map[string]SetupInput) 
 		return nil, errors.New("demo workspaces use fixtures and take no credentials")
 	}
 	var out []SetupResult
-	var me *core.Identity
-	for i := range ws.Identities {
-		if ws.Identities[i].Me {
-			me = &ws.Identities[i]
-		}
-	}
-	if me == nil {
-		ws.Identities = append(ws.Identities, core.Identity{Name: "Me", Me: true})
-		me = &ws.Identities[len(ws.Identities)-1]
-	}
 	for _, src := range Sources {
 		x, ok := in[src]
 		if !ok {
@@ -232,6 +229,9 @@ func (a *App) Setup(ctx context.Context, wsID string, in map[string]SetupInput) 
 			r.Who = who
 		} else if a.Store.SecretSet(ws.ID)[src] {
 			r.Who.Login = "(unchanged)"
+			if t, ok := oauth.Parse(a.Store.Secret(ws.ID, src)); ok {
+				r.Who.Login = "(signed in as " + firstNonEmpty(t.Account, "OAuth") + ")"
+			}
 		} else if src == "github" && ws.GitHub.UseGH {
 			r.Who.Login = "(GitHub CLI token)"
 		} else {
@@ -239,20 +239,7 @@ func (a *App) Setup(ctx context.Context, wsID string, in map[string]SetupInput) 
 			out = append(out, r)
 			continue
 		}
-		switch src {
-		case "shortcut":
-			ws.Shortcut.Enabled, ws.Shortcut.AllowWrites = true, x.AllowWrites
-			if r.Who.ID != "" {
-				ws.Shortcut.Owner, me.Shortcut = r.Who.Login, r.Who.Login
-			}
-		case "github":
-			ws.GitHub.Enabled, ws.GitHub.AllowWrites = true, x.AllowWrites
-			if r.Who.ID != "" {
-				ws.GitHub.Login, me.GitHub = r.Who.Login, r.Who.Login
-			}
-		case "notion":
-			ws.Notion.Enabled, ws.Notion.AllowWrites = true, x.AllowWrites
-		}
+		adoptCredential(&ws, src, r.Who, x.AllowWrites)
 		a.Store.Audit("setup.writes", fmt.Sprintf("%s/%s allow_writes=%v", ws.ID, src, x.AllowWrites))
 		out = append(out, r)
 	}

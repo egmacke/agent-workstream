@@ -3,18 +3,22 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
 	"github.com/egmacke/agent-tracker/internal/app"
 	"github.com/egmacke/agent-tracker/internal/claude"
+	"github.com/egmacke/agent-tracker/internal/core"
 	"github.com/egmacke/agent-tracker/internal/store"
 	"github.com/egmacke/agent-tracker/internal/vault"
 	"github.com/egmacke/agent-tracker/internal/web"
@@ -134,6 +138,7 @@ func setupCmd(args []string) int {
 	fmt.Printf("Setting up credentials for workspace %q (%s).\nThey are stored in: %s\n\n", ws.Name, ws.ID, st.SecretBackend())
 	have := st.SecretSet(ws.ID)
 	input := map[string]app.SetupInput{}
+	oauthFailed := false
 	for _, p := range app.Sources {
 		on := map[string]bool{"shortcut": ws.Shortcut.Enabled, "github": ws.GitHub.Enabled, "notion": ws.Notion.Enabled}[p]
 		state := "no token stored"
@@ -141,6 +146,32 @@ func setupCmd(args []string) int {
 			state = "token stored"
 		}
 		if !yes(fmt.Sprintf("Use %s? (%s)", p, state), on || have[p]) {
+			continue
+		}
+		if p != "shortcut" && yes(fmt.Sprintf("  Sign in to %s with OAuth (an app you registered) instead of a token?", p), false) {
+			allow := yes(fmt.Sprintf("  Allow the dashboard to make changes in %s (comment, change state, review, merge)?", p),
+				app.WritesAllowed(ws, p))
+			ask := func(q, def string) string {
+				if def != "" {
+					q += " [" + def + "]"
+				}
+				fmt.Print("  " + q + ": ")
+				l, _ := in.ReadString('\n')
+				if l = strings.TrimSpace(l); l == "" {
+					return def
+				}
+				return l
+			}
+			var err error
+			if p == "github" {
+				err = setupGitHubOAuth(a, ws, ask, allow)
+			} else {
+				err = setupNotionOAuth(a, ws, ask, allow)
+			}
+			if err != nil {
+				fmt.Printf("  %-9s NOT signed in: %s\n", p, err)
+				oauthFailed = true
+			}
 			continue
 		}
 		fmt.Println("  " + providerHelp[p])
@@ -177,7 +208,7 @@ func setupCmd(args []string) int {
 		fmt.Printf("  %-9s ok, acting as %s%s\n", r.Provider, r.Who.Login, extra)
 	}
 	fmt.Println("\nA running dashboard uses the new credentials on its next sync.")
-	if failed {
+	if failed || oauthFailed {
 		return 1
 	}
 	return 0
@@ -232,4 +263,72 @@ func webPasswordCmd(args []string) int {
 	}
 	fmt.Println("Password set; browsers signed in over the network must sign in again.")
 	return 0
+}
+
+// setupGitHubOAuth signs in with GitHub's device flow: the user enters a
+// short code on github.com in any browser.
+func setupGitHubOAuth(a *app.App, ws core.Workspace, ask func(q, def string) string, allow bool) error {
+	fmt.Println("  Needs a GitHub App (recommended; enable Device Flow in its settings) or an OAuth App.")
+	id := ask("Client ID", ws.GitHub.OAuthClientID)
+	kind := ask("App type: github-app or oauth-app", firstNonEmptyStr(ws.GitHub.OAuthApp, "github-app"))
+	dl, err := a.StartGitHubLogin(context.Background(), ws.ID, id, kind, allow)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\n  Open %s and enter the code:  %s\n  Waiting (expires %s)...\n", dl.VerifyURL, dl.UserCode, dl.Expires.Format("15:04"))
+	for {
+		time.Sleep(time.Second)
+		cur, _ := a.GitHubLogin(ws.ID)
+		switch cur.Status {
+		case "done":
+			fmt.Printf("  github    ok, signed in as %s\n", cur.Login)
+			return nil
+		case "failed":
+			return errors.New(cur.Error)
+		}
+	}
+}
+
+// setupNotionOAuth runs Notion's authorization code flow by hand: the
+// browser is sent to Notion, which redirects to the registered address;
+// the user pastes that address (with its code) back here.
+func setupNotionOAuth(a *app.App, ws core.Workspace, ask func(q, def string) string, allow bool) error {
+	fmt.Println("  Needs a public Notion integration (OAuth client ID and secret, and a registered redirect URI).")
+	id := ask("OAuth client ID", ws.Notion.OAuthClientID)
+	fmt.Print("  OAuth client secret (input hidden; empty keeps the stored one): ")
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+	if err != nil {
+		return err
+	}
+	redirect := ask("Redirect URI registered with the integration", "http://localhost:7788/oauth/notion/callback")
+	u, err := a.StartNotionLogin(ws.ID, id, string(b), redirect, allow)
+	for i := range b {
+		b[i] = 0
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\n  Open this address, choose the pages to share and allow access:\n  %s\n\n", u)
+	fmt.Println("  Notion then sends the browser to the redirect URI. The page may show an error")
+	fmt.Println("  (the dashboard did not start this sign-in); copy the full address from the address bar.")
+	back, err := url.Parse(ask("Address after allowing access", ""))
+	if err != nil {
+		return err
+	}
+	q := back.Query()
+	if _, err := a.FinishNotionLogin(context.Background(), q.Get("state"), q.Get("code"), q.Get("error")); err != nil {
+		return err
+	}
+	fmt.Println("  notion    ok, connected")
+	return nil
+}
+
+func firstNonEmptyStr(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }

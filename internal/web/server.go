@@ -112,6 +112,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	get("/api/hooks/snippet", s.hookSnippet)
 	get("/api/peers", s.peersInfo)
 	get("/api/item/actions", s.itemActions)
+	get("/api/oauth/github/status", s.githubLoginStatus)
+	get("/api/oauth/notion/redirect-uri", s.notionRedirectURI)
+	get("/oauth/notion/callback", s.notionCallback)
 
 	post("/api/select", s.selectWS)
 	post("/api/settings", s.settings)
@@ -120,6 +123,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/secrets", s.setSecret)
 	post("/api/setup", s.setup)
 	post("/api/item/action", s.itemAction)
+	post("/api/oauth/github/start", s.githubLoginStart)
+	post("/api/oauth/notion/start", s.notionLoginStart)
 	post("/api/workstreams", s.saveWorkstream)
 	post("/api/workstreams/delete", s.deleteWorkstream)
 	post("/api/sync", s.sync)
@@ -239,7 +244,8 @@ func decode(r *http.Request, v any) error {
 
 type wsView struct {
 	core.Workspace
-	Secrets map[string]bool `json:"secrets"`
+	Secrets     map[string]bool          `json:"secrets"`
+	Credentials map[string]app.OAuthInfo `json:"credentials"`
 }
 
 func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
@@ -247,7 +253,7 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 	wss, _ := st.Workspaces()
 	views := make([]wsView, 0, len(wss))
 	for _, x := range wss {
-		views = append(views, wsView{Workspace: x, Secrets: st.SecretSet(x.ID)})
+		views = append(views, wsView{Workspace: x, Secrets: st.SecretSet(x.ID), Credentials: s.App.CredentialInfo(x)})
 	}
 	streams, _ := st.Workstreams("")
 	writeJSON(w, 200, map[string]any{

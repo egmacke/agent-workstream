@@ -72,6 +72,14 @@ func TestLANListener(t *testing.T) {
 	if r := do("GET", "/", "", "", nil); r.StatusCode != 303 || r.Header.Get("Location") != "/login" {
 		t.Fatalf("unauthenticated page: %d %s", r.StatusCode, r.Header.Get("Location"))
 	}
+	// Notion's redirect back arrives without the SameSite=Strict cookie:
+	// it is reached, and refused only for its unknown state.
+	if r := do("GET", "/oauth/notion/callback?state=forged&code=c", "", "", nil); r.StatusCode != 400 {
+		t.Fatalf("oauth callback without cookie: %d", r.StatusCode)
+	}
+	if r := do("POST", "/api/oauth/notion/start", base, `{}`, api); r.StatusCode != 401 {
+		t.Fatalf("starting a sign-in needs a session: %d", r.StatusCode)
+	}
 	// No password set yet: sign-in is impossible.
 	if r := do("POST", "/login", base, "password=whatever", form); r.StatusCode != 200 {
 		t.Fatalf("login without password configured: %d", r.StatusCode)
