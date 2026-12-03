@@ -5,6 +5,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,11 +14,15 @@ import (
 	"time"
 
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/vault"
 	_ "modernc.org/sqlite"
 )
 
 type Store struct {
 	DB *sql.DB
+	// Vault seals provider credentials (keyring or encrypted). Nil keeps
+	// the legacy plain-text behaviour (tests only).
+	Vault vault.Vault
 	// Version increments on every write that can change the overview.
 	version atomic.Int64
 }
@@ -186,6 +191,10 @@ func (s *Store) SaveWorkspace(w core.Workspace) error {
 
 // DeleteWorkspace removes a workspace and all of its local data.
 func (s *Store) DeleteWorkspace(id string) error {
+	// Remove keyring entries first; the rows are what point at them.
+	for p := range s.SecretSet(id) {
+		_ = s.SetSecret(id, p, "")
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
@@ -246,19 +255,82 @@ func (s *Store) DeleteWorkstream(id string) error {
 
 // ---- secrets (never returned to the browser) ----
 
+func secretName(ws, provider string) string { return ws + "/" + provider }
+
+// Secret returns a provider credential, unsealed.
 func (s *Store) Secret(ws, provider string) string {
-	var v string
-	_ = s.DB.QueryRow(`SELECT value FROM secrets WHERE workspace=? AND provider=?`, ws, provider).Scan(&v)
+	v, _ := s.SecretErr(ws, provider)
 	return v
 }
 
+// SecretErr is Secret with the reason a sealed value could not be read.
+func (s *Store) SecretErr(ws, provider string) (string, error) {
+	var v string
+	_ = s.DB.QueryRow(`SELECT value FROM secrets WHERE workspace=? AND provider=?`, ws, provider).Scan(&v)
+	if s.Vault == nil || v == "" {
+		return v, nil
+	}
+	out, err := s.Vault.Open(secretName(ws, provider), v)
+	if errors.Is(err, vault.ErrLegacy) {
+		return out, nil
+	}
+	return out, err
+}
+
+// SetSecret seals and stores a credential; an empty value deletes it.
 func (s *Store) SetSecret(ws, provider, value string) error {
+	var old string
+	_ = s.DB.QueryRow(`SELECT value FROM secrets WHERE workspace=? AND provider=?`, ws, provider).Scan(&old)
 	if value == "" {
+		if s.Vault != nil && old != "" {
+			_ = s.Vault.Delete(secretName(ws, provider), old)
+		}
 		_, err := s.DB.Exec(`DELETE FROM secrets WHERE workspace=? AND provider=?`, ws, provider)
 		return err
 	}
-	_, err := s.DB.Exec(`INSERT INTO secrets(workspace,provider,value) VALUES(?,?,?) ON CONFLICT(workspace,provider) DO UPDATE SET value=excluded.value`, ws, provider, value)
+	stored := value
+	if s.Vault != nil {
+		var err error
+		if stored, err = s.Vault.Seal(secretName(ws, provider), value); err != nil {
+			return err
+		}
+	}
+	_, err := s.DB.Exec(`INSERT INTO secrets(workspace,provider,value) VALUES(?,?,?) ON CONFLICT(workspace,provider) DO UPDATE SET value=excluded.value`, ws, provider, stored)
 	return err
+}
+
+// MigrateSecrets seals credentials stored in plain text by older versions.
+func (s *Store) MigrateSecrets() (int, error) {
+	if s.Vault == nil {
+		return 0, nil
+	}
+	rows, err := s.DB.Query(`SELECT workspace, provider, value FROM secrets`)
+	if err != nil {
+		return 0, err
+	}
+	type row struct{ ws, p, v string }
+	var legacy []row
+	for rows.Next() {
+		var r row
+		if rows.Scan(&r.ws, &r.p, &r.v) == nil && r.v != "" && !vault.IsSealed(r.v) {
+			legacy = append(legacy, r)
+		}
+	}
+	rows.Close()
+	for _, r := range legacy {
+		if err := s.SetSecret(r.ws, r.p, r.v); err != nil {
+			return 0, err
+		}
+	}
+	return len(legacy), nil
+}
+
+// SecretBackend describes where credentials are kept.
+func (s *Store) SecretBackend() string {
+	if s.Vault == nil {
+		return "plain text in the database (no secret store configured)"
+	}
+	return s.Vault.Backend()
 }
 
 func (s *Store) SecretSet(ws string) map[string]bool {

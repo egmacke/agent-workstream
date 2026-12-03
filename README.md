@@ -1,10 +1,10 @@
 # agent-tracker
 
-A single-user, local web dashboard for your work: what you are working on, what is next, what needs your attention, and what your Claude agents are doing. It reads Shortcut, Notion and GitHub, discovers Claude Code sessions, and lets you answer Claude prompts from the browser for the sessions it can control.
+A single-user, local web dashboard for your work: what you are working on, what is next, what needs your attention, and what your Claude agents are doing. It reads Shortcut, Notion and GitHub (and can make changes you ask for there), discovers Claude Code sessions, and lets you answer Claude prompts from the browser for the sessions it can control.
 
 - One Go process (about 28 MiB RSS under the benchmark fixture) serves the UI, the JSON API and server-sent events. It stores data in embedded SQLite, has no build step for the frontend and needs no Docker or broker.
-- Shortcut, Notion and GitHub are **read-only**. Queue order, pins, deferrals and manual links change only the dashboard.
-- It binds to loopback by default. Tokens stay on the server.
+- Shortcut, Notion and GitHub are **read-only until you allow changes**, per provider and per workspace. Then the item drawer offers explicit actions (change state, comment, review, merge...), each confirmed by you. Queue order, pins, deferrals and manual links change only the dashboard.
+- It binds to loopback by default. Tokens stay on the server, sealed in the desktop keyring or encrypted in the database.
 
 ## Contents
 
@@ -12,10 +12,11 @@ A single-user, local web dashboard for your work: what you are working on, what 
 2. [First run in the browser](#first-run-in-the-browser)
 3. [Using it](#using-it)
 4. [Claude coverage and control](#claude-coverage-and-control)
-5. [Permissions and security](#permissions-and-security)
-6. [Performance](#performance)
-7. [Troubleshooting](#troubleshooting)
-8. [Development](#development)
+5. [Changing Shortcut, GitHub and Notion](#changing-shortcut-github-and-notion)
+6. [Permissions and security](#permissions-and-security)
+7. [Performance](#performance)
+8. [Troubleshooting](#troubleshooting)
+9. [Development](#development)
 
 ## Install
 
@@ -55,7 +56,8 @@ Paths follow XDG:
 | Path | Contents |
 |---|---|
 | `~/.config/agent-tracker/env` | Environment file for the service |
-| `~/.local/share/agent-tracker/agent-tracker.db` | Database (mode 0600): configuration, tokens, cache, queues, links, session state |
+| `~/.local/share/agent-tracker/agent-tracker.db` | Database (mode 0600): configuration, sealed tokens, cache, queues, links, session state |
+| `~/.config/agent-tracker/secret.key` | Key for tokens encrypted in the database (mode 0600; only when the desktop keyring is not used) |
 
 To try the app without installing it:
 
@@ -78,10 +80,13 @@ You do all setup in **Settings** (the `⚙` button, or press `,`). You do not ne
    - Repositories.
    - Environment roots.
    - Claude profile (`CLAUDE_CONFIG_DIR`).
-2. **Tokens.** Paste them into the password fields. They are stored server-side and are never sent back to the browser. Use least-privilege tokens:
-   - **Shortcut:** an API token. It is read-only in use.
-   - **GitHub:** a fine-grained token with read-only *Pull requests*, *Checks*, *Commit statuses* and *Metadata*. Alternatively keep "use `gh auth token`" turned on.
-   - **Notion:** an internal integration with *Read content* only, shared with just the project databases you configure.
+2. **Credentials.** On first run a **Set up credentials** dialog opens (also under Settings → Workspaces, or run `agent-tracker setup` in a terminal, which reads tokens without echo). Each token is checked with its provider (`whoami`), and the account it acts as fills in your identity. Only then is it stored, sealed (see [Credential storage](#credential-storage)). Tokens are never shown again or sent back to the browser. For each provider you also choose whether the dashboard may **make changes**; this is off by default and can be changed in Settings. Use least-privilege tokens:
+
+   | Provider | Read-only | Additionally, to allow changes |
+   |---|---|---|
+   | Shortcut | API token (Shortcut has no read-only tokens; the dashboard only reads unless you allow changes) | the same token |
+   | GitHub | Fine-grained token for just this workspace's repositories: *Pull requests*, *Contents*, *Metadata*, *Actions*, *Checks*, *Commit statuses* (read). Or keep "use `gh auth token`" on. | *Pull requests* (write) to comment, review, request reviewers and mark ready; *Actions* (write) to re-run failed jobs; *Contents* (write) to merge |
+   | Notion | Internal integration with *Read content*, shared with only the project databases you configure | *Update content* (set status) and *Insert comments* |
 3. **Notion data sources.** Add one line per data source and map the properties explicitly: title, status, owner, priority, Shortcut epic, date, and the status values that mean active and next. The app queries only these data sources and never crawls the workspace. A Shortcut epic URL or number in the mapped epic property links that Notion page to the epic, so the two appear together.
 4. **Workstreams.** Each workstream filters a workspace by epic ids, labels, repositories, worktree paths or explicit items. Records linked to those (PRs, stories, projects) follow.
 5. **Claude.** You can install lifecycle hooks here (optional, see below) and view the capability matrix.
@@ -337,17 +342,48 @@ Settings → Claude → *Clear cached session content* deletes these:
 
 Transcripts are kept only for sessions the dashboard hosts, at most 400 entries per session. Each entry is limited to 8 KB.
 
+## Changing Shortcut, GitHub and Notion
+
+With changes allowed for a provider, the item drawer shows an **Actions** section, built from the record's current state at the provider:
+
+| Provider | Actions |
+|---|---|
+| Shortcut story | Move to a state of its workflow; make me / remove me as owner; comment (epics: comment) |
+| GitHub pull request | Comment; approve or request changes (not on your own PRs); request reviewers; mark a draft ready; re-run failed workflow jobs for the head commit; merge (squash, merge or rebase) |
+| Notion project | Set the mapped status property (status or select); comment |
+
+How changes are kept safe:
+
+- **Explicit and confirmed.** Nothing changes unless you press an action and confirm it. Merge needs a second, typed confirmation. There are no automatic writes and no bulk actions.
+- **No lost updates.** Each action carries the state you saw (story state, owners, head commit, Notion `last_edited_time`). If the record changed in the meantime, the action is refused with a conflict (HTTP 409) and the actions are reloaded. A merge also passes the head SHA to GitHub, which refuses it if new commits were pushed.
+- **Scoped.** Only records of this workspace's configured repositories, Shortcut workspace and Notion data sources can be changed; ids are validated before any request.
+- **Never retried blindly.** A failed write is reported, not retried, because it may have been applied. Only rate-limit refusals are retried.
+- **Audited.** Every change and every refused change is written to the `audit` table (comment text is not; only its length). The provider is re-synced afterwards so the dashboard shows the result.
+
+Demo workspaces apply changes to their in-memory fixtures only.
+
+### Credential storage
+
+`AGENT_TRACKER_SECRETS` (in `~/.config/agent-tracker/env`) chooses where tokens are kept:
+
+- `auto` (default): the desktop keyring through the Secret Service (GNOME Keyring, KWallet) when it is available and unlocked, otherwise `file`.
+- `keyring`: always the desktop keyring. The database holds only a marker.
+- `file`: AES-256-GCM in the database, under a random key in `~/.config/agent-tracker/secret.key` (mode 0600; refused if other users can read it). Each ciphertext is bound to its workspace and provider. A copy of the database alone does not reveal the tokens.
+
+Tokens stored in plain text by earlier versions are sealed automatically at start-up. If the service runs where the keyring stays locked (no graphical login, for example on a server or before you log in), use `file`, so the service can read tokens at boot. `agent-tracker doctor` shows which store is in use.
+
 ## Permissions and security
 
 - **Loopback only.** The server binds to `127.0.0.1:7788` and refuses non-loopback addresses unless you set `AGENT_TRACKER_ALLOW_NONLOOPBACK=1`. Requests with an unexpected `Host` header are rejected (DNS-rebinding protection).
 - **Browser writes** require a same-origin `Origin` header and an `X-Agent-Tracker` header. A cross-site page cannot send them without a CORS preflight, which the server never grants.
 - **Content Security Policy:** `default-src 'self'`, with no inline script and no framing.
 - **Hooks** authenticate with a random per-install token, compared in constant time.
-- **Tokens** live in the SQLite file (mode 0600) and are never returned to the browser. Diagnostics redact them, and errors containing a token are scrubbed.
+- **Tokens** are sealed in the desktop keyring or encrypted in the database (see [Credential storage](#credential-storage)) and are never returned to the browser. They are validated with the provider before they are stored. Diagnostics redact them, and errors containing a token are scrubbed.
+- **Provider changes** are off per provider until you allow them, need an explicit confirmed action, are refused on conflicting state, and are audited (see [Changing Shortcut, GitHub and Notion](#changing-shortcut-github-and-notion)).
 - **Agent operations** apply only to sessions the dashboard registered and roots you approved. There is no general-purpose shell or command endpoint.
 - **Remote hosts** are reached only over SSH, which encrypts and authenticates the traffic. Host keys are checked and forwarding is disabled. The remote node runs a fixed set of operations, and the host can restrict it further with a forced command and `--roots`. SSH targets entered in the browser are validated against a strict character set, so they cannot inject ssh options or shell syntax.
 - **Peers** use mutual TLS 1.3 with both certificates pinned. The peer listener is off by default. It is the only thing that may bind a non-loopback address, and it serves only the peer API to allowed fingerprints. Peers are read-only unless granted control, and the owning instance re-checks every action.
-- **Audit log.** Session starts, decisions, link changes, hook installs and secret updates are recorded in the database `audit` table. Entries are kept for 30 days.
+- **Audit log.** Session starts, decisions, link changes, hook installs, secret updates and provider changes are recorded in the database `audit` table. Entries are kept for 30 days.
 
 ## Performance
 
@@ -388,6 +424,7 @@ Integration overhead is reported separately and is not part of the server budget
 | Page says "host not allowed" (421) | Open the dashboard as `http://127.0.0.1:7788` or `http://localhost:7788`. To use another name, set `AGENT_TRACKER_ALLOWED_HOSTS=name:port` in the env file. |
 | "Local discovery unavailable" | `claude` was not found by the service, or it is too old for `claude agents --json`. Run `systemd-run --user --wait --pipe -p EnvironmentFile=$HOME/.config/agent-tracker/env ~/.local/bin/agent-tracker doctor`, then fix `AGENT_TRACKER_CLAUDE` or `PATH` in the env file. |
 | "Agent SDK bridge not installed" | Install Node and rerun `./scripts/install.sh`, or set `AGENT_TRACKER_NODE`. |
+| `the desktop keyring is locked` | Tokens were stored in the keyring, which is locked now. Log in to the desktop, or set `AGENT_TRACKER_SECRETS=file` in the env file and run `agent-tracker setup` again. |
 | GitHub chip shows `no credentials configured` | The service cannot see your shell's `GH_TOKEN`. Paste a token in Settings, or run `gh auth login` so `gh auth token` works for the service. |
 | A session is "last seen running · stale" | There is no live evidence: it ended, or discovery or hooks stopped reporting. That is expected and deliberate. |
 | Workspace trust error when Claude starts a session | Claude Code asks for workspace trust once per directory. Run `claude` in that directory once and accept the prompt. |
@@ -411,7 +448,8 @@ Layout:
 | `cmd/agent-tracker` | Entry point: `serve`, `bench`, `doctor`, `paths` |
 | `internal/core` | Data model, link resolution, next-action rules, queue ordering |
 | `internal/store` | SQLite persistence |
-| `internal/connectors` | Shortcut, GitHub and Notion (read-only), plus demo fixtures |
+| `internal/connectors` | Shortcut, GitHub and Notion: sync and explicit writes, plus demo fixtures |
+| `internal/vault` | Credential sealing: desktop keyring or AES-256-GCM with a 0600 key file |
 | `internal/claude` | Discovery, liveness, hooks, Agent SDK bridge manager, demo driver |
 | `internal/app` | Sync scheduler, overview, detail, search, SSE hub |
 | `internal/web` | HTTP API and embedded UI (`static/`: vanilla JS and CSS, about 80 KB) |

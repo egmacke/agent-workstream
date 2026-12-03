@@ -244,8 +244,9 @@ type ShortcutCfg struct {
 	Workflow     string   `json:"workflow"` // workflow name, e.g. Development
 	ReadyStates  []string `json:"ready_states"`
 	ActiveStates []string `json:"active_states"`
-	EpicStates   []string `json:"epic_states"`  // epic states considered "upcoming"
-	IncludeTeam  bool     `json:"include_team"` // include stories owned by others in active epics
+	EpicStates   []string `json:"epic_states"`            // epic states considered "upcoming"
+	IncludeTeam  bool     `json:"include_team"`           // include stories owned by others in active epics
+	AllowWrites  bool     `json:"allow_writes,omitempty"` // let the dashboard change stories (off: read-only)
 }
 
 type GitHubCfg struct {
@@ -253,11 +254,15 @@ type GitHubCfg struct {
 	Repos   []string `json:"repos"`  // owner/name
 	Login   string   `json:"login"`  // my login; resolved from token if empty
 	UseGH   bool     `json:"use_gh"` // read token via `gh auth token` if no token stored
+	// AllowWrites lets the dashboard comment, review, request reviewers,
+	// re-run checks and merge (off: read-only).
+	AllowWrites bool `json:"allow_writes,omitempty"`
 }
 
 type NotionCfg struct {
-	Enabled bool           `json:"enabled"`
-	Sources []NotionSource `json:"sources"`
+	Enabled     bool           `json:"enabled"`
+	Sources     []NotionSource `json:"sources"`
+	AllowWrites bool           `json:"allow_writes,omitempty"` // let the dashboard set status and comment
 }
 
 // NotionSource maps a Notion data source's properties explicitly.

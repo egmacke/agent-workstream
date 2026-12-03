@@ -55,6 +55,9 @@ func TestGuards(t *testing.T) {
 		{"write no origin", "POST", "127.0.0.1:7788", "/api/select", "", ok, 403},
 		{"write cross origin", "POST", "127.0.0.1:7788", "/api/select", "http://evil.example", ok, 403},
 		{"write no header", "POST", "127.0.0.1:7788", "/api/select", "http://127.0.0.1:7788", nil, 403},
+		{"provider write cross origin", "POST", "127.0.0.1:7788", "/api/item/action", "http://evil.example", ok, 403},
+		{"provider write no header", "POST", "127.0.0.1:7788", "/api/item/action", "http://127.0.0.1:7788", nil, 403},
+		{"setup cross origin", "POST", "127.0.0.1:7788", "/api/setup", "http://evil.example", ok, 403},
 		{"hook bad token", "POST", "127.0.0.1:7788", "/hooks/claude", "", map[string]string{"X-Agent-Tracker-Token": "nope"}, 401},
 		{"hook ok", "POST", "127.0.0.1:7788", "/hooks/claude", "", map[string]string{"X-Agent-Tracker-Token": "secret-token"}, 200},
 	}

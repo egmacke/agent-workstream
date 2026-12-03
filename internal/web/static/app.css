@@ -149,3 +149,7 @@ table.matrix th { background: var(--panel-2); }
 ul.plain { list-style: none; padding: 0; margin: 0 0 .75rem; }
 ul.plain li { padding: .25rem 0; }
 h4 { margin: 1rem 0 .4rem; font-size: .95rem; }
+.actions .act-row { align-items: flex-start; margin: .25rem 0; }
+.actions .act-row textarea, .actions .act-row input[type=text] { flex: 1; min-width: 12rem; }
+.setup fieldset { margin: .5rem 0; }
+.setup input[type=password] { width: 100%; }

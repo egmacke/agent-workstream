@@ -96,12 +96,15 @@ func (s *Server) Handler() http.Handler {
 	get("/api/diagnostics", s.diagnostics)
 	get("/api/hooks/snippet", s.hookSnippet)
 	get("/api/peers", s.peersInfo)
+	get("/api/item/actions", s.itemActions)
 
 	post("/api/select", s.selectWS)
 	post("/api/settings", s.settings)
 	post("/api/workspaces", s.saveWorkspace)
 	post("/api/workspaces/delete", s.deleteWorkspace)
 	post("/api/secrets", s.setSecret)
+	post("/api/setup", s.setup)
+	post("/api/item/action", s.itemAction)
 	post("/api/workstreams", s.saveWorkstream)
 	post("/api/workstreams/delete", s.deleteWorkstream)
 	post("/api/sync", s.sync)
@@ -185,11 +188,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func fail(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	switch {
-	case errors.Is(err, claude.ErrConflict):
+	case errors.Is(err, claude.ErrConflict), errors.Is(err, connectors.ErrConflict):
 		status = http.StatusConflict
 	case errors.Is(err, claude.ErrExpired):
 		status = http.StatusGone
-	case errors.Is(err, claude.ErrNotAllowed):
+	case errors.Is(err, claude.ErrNotAllowed), errors.Is(err, connectors.ErrForbidden), errors.Is(err, app.ErrWritesOff):
 		status = http.StatusForbidden
 	case errors.Is(err, claude.ErrUnsupported):
 		status = http.StatusNotImplemented
@@ -221,7 +224,7 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		"workspaces": views, "workstreams": streams,
 		"selected": map[string]string{"workspace": st.Setting("sel.workspace"), "workstream": st.Setting("sel.workstream")},
 		"theme":    st.Setting("theme"), "capabilities": s.App.Claude.Capabilities(), "host": s.App.Claude.Host(),
-		"demo": s.App.Cfg.Demo, "version": s.Version, "hooks": hookStatus(s.App), "peer_envs": s.App.Claude.PeerEnvironments(),
+		"demo": s.App.Cfg.Demo, "version": s.Version, "setup_needed": s.App.SetupNeeded(), "secret_backend": st.SecretBackend(), "hooks": hookStatus(s.App), "peer_envs": s.App.Claude.PeerEnvironments(),
 	})
 }
 

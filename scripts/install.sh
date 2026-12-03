@@ -62,6 +62,10 @@ if [ ! -f "$ENV_FILE" ]; then
     [ -n "$NODE" ] && echo "AGENT_TRACKER_NODE=$NODE"
     [ -n "$CLAUDE" ] && echo "AGENT_TRACKER_CLAUDE=$CLAUDE"
     echo "AGENT_TRACKER_DEMO=$DEMO"
+    echo "# Where provider credentials are kept: auto (desktop keyring if unlocked, else"
+    echo "# an encrypted file key), keyring, or file. Use file on machines where the"
+    echo "# desktop keyring stays locked (no graphical login), so the service can read them."
+    echo "AGENT_TRACKER_SECRETS=auto"
     echo "# Accept other agent-tracker instances (mutual TLS, only fingerprints you allow):"
     echo "#AGENT_TRACKER_PEER_LISTEN=0.0.0.0:7790"
     echo "# ssh-agent for SSH environments (or use a dedicated, restricted key):"
@@ -87,4 +91,5 @@ if [ "$START" = 1 ]; then
   echo "==> Running: http://${ADDR:-127.0.0.1:7788}/"
   echo "    Logs:    journalctl --user -u agent-tracker -f"
   echo "    Starts at login. To run before login too: loginctl enable-linger \"$USER\""
+  echo "    Credentials: open the dashboard (a setup dialog appears) or run: agent-tracker setup"
 fi

@@ -84,6 +84,7 @@ async function boot() {
   await loadOverview();
   connectEvents();
   if (!S.boot.workspaces.length) openSettings('workspaces');
+  else if (S.boot.setup_needed && !location.hash) openSetup();
 }
 
 function renderSwitcher() {
@@ -296,6 +297,7 @@ function renderItem(d) {
   $('#drawer-body').innerHTML = `
     <div class="next-action ${n.code === 'blocked' ? 'blocked' : ''}"><div class="line"><strong>Next: ${esc(n.label)}</strong> ${who(n.actor)} ${basis(n.basis)}</div>
       <div class="faint">${esc(n.evidence || '')}</div>${safeURL(n.url) ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''}</div>
+    <h3>Actions</h3><div id="item-actions" class="actions" aria-live="polite"><p class="faint">Loading…</p></div>
     <h3>Details</h3>
     <dl class="kv"><dt>State</dt><dd>${stateBadge(r.state_type, r.state)} ${basis(r.basis)}</dd>
       <dt>Owners</dt><dd>${esc((r.owners || []).join(', ') || 'unowned')}</dd>
@@ -320,6 +322,83 @@ function renderItem(d) {
       : [['project', 'Same project (map Notion ⇄ epic)'], ['relates', 'Related']]).map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
       <label class="sr" for="link-item-target">Record</label><input id="link-item-target" type="text" placeholder="ref or title" class="mono">
       <button class="small" id="btn-link-item" data-src="${esc(it.id)}">Link</button></div>`;
+  loadActions(it.id);
+}
+
+// ---------------------------------------------------------------- provider writes
+async function loadActions(id) {
+  const el = $('#item-actions');
+  if (!el) return;
+  let r;
+  try { r = await api('/api/item/actions?id=' + encodeURIComponent(id)); } catch (e) { el.innerHTML = `<p class="faint">${esc(e.message)}</p>`; return; }
+  if (S.drawer?.id !== id || !document.contains(el)) return;
+  if (r.disabled) { el.innerHTML = `<p class="faint">Read-only: ${esc(r.disabled)}</p>`; return; }
+  if (!r.actions.length) { el.innerHTML = '<p class="faint">Nothing can be changed on this record.</p>'; return; }
+  el.innerHTML = r.actions.map((a, i) => {
+    const inputId = `act-in-${i}`;
+    let input = '';
+    if (a.input === 'choice') input = `<label class="sr" for="${inputId}">${esc(a.label)}</label><select id="${inputId}">${a.choices.map((c) => `<option ${c === a.default ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+    else if (a.input === 'text') input = `<label class="sr" for="${inputId}">${esc(a.label)}</label><textarea id="${inputId}" rows="2" maxlength="10000" placeholder="${esc(a.hint || '')}"></textarea>`;
+    else if (a.input === 'logins') input = `<label class="sr" for="${inputId}">${esc(a.label)}</label><input type="text" id="${inputId}" class="mono" placeholder="${esc(a.hint || '')}">`;
+    const hint = a.input === 'text' || a.input === 'logins' ? '' : (a.hint ? `<span class="faint">${esc(a.hint)}</span>` : '');
+    return `<div class="line act-row">${input}<button class="small ${a.danger ? 'danger' : ''}" data-act="${i}">${esc(a.label)}</button>${hint}</div>`;
+  }).join('');
+  $$('[data-act]', el).forEach((b) => { b.onclick = () => runAction(id, r.actions[+b.dataset.act], $(`#act-in-${b.dataset.act}`), b); });
+}
+
+async function runAction(id, a, input, btn) {
+  const value = input ? input.value.trim() : '';
+  if ((a.kind === 'comment' || a.kind === 'request_changes' || a.input === 'logins') && !value) { toast('Enter some text first', true); input?.focus(); return; }
+  if (a.input === 'choice' && value === a.default && a.kind !== 'merge') { toast('Already ' + value); return; }
+  const what = `${a.label}${value && a.input !== 'text' ? ': ' + value : ''}`;
+  if (!confirm(`${what}\n\nThis changes the record in the provider, as you.`)) return;
+  if (a.danger && prompt(`${a.hint || ''}\n\nType "${a.kind}" to confirm.`) !== a.kind) { toast('Not confirmed'); return; }
+  btn.disabled = true;
+  try {
+    const r = await api('/api/item/action', { id, kind: a.kind, value, expect: a.expect || '' });
+    toast(r.message);
+    if (input && a.input === 'text') input.value = '';
+  } catch (e) {
+    toast(e.status === 409 ? e.message + ' (reloaded)' : e.message, true);
+  }
+  btn.disabled = false;
+  loadActions(id);
+}
+
+async function openSetup(wsID = '') {
+  S.boot = await api('/api/bootstrap');
+  const real = S.boot.workspaces.filter((w) => !w.demo);
+  if (!real.length) { toast('Add a workspace first (demo workspaces need no credentials)'); openSettings('workspaces'); return; }
+  const w = real.find((x) => x.id === wsID) || real[0];
+  const prov = [
+    ['shortcut', 'Shortcut', 'API token from Shortcut → Settings → API Tokens.', w.shortcut?.enabled],
+    ['github', 'GitHub', 'Fine-grained token limited to this workspace\'s repositories. Read: Pull requests, Contents, Metadata, Actions. For changes, also write access to Pull requests and Actions, and to Contents to merge.' + (w.github?.use_gh ? ' Leave empty to keep using the GitHub CLI token.' : ''), w.github?.enabled],
+    ['notion', 'Notion', 'Internal integration secret. Capabilities: Read content; for changes also Update content and Insert comments.', w.notion?.enabled],
+  ];
+  openModal('Set up credentials', `<form id="setup-form" class="setup">
+    <p>Workspace <select id="su-ws">${real.map((x) => `<option value="${esc(x.id)}" ${x.id === w.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></p>
+    <p class="faint">Each token is checked with its provider, then stored in: <strong>${esc(S.boot.secret_backend || '')}</strong>. Tokens are never shown again or sent to the browser. Changes are off unless you allow them.</p>
+    ${prov.map(([k, name, help, on]) => `<fieldset><legend><label><input type="checkbox" id="su-${k}-on" ${on || w.secrets?.[k] ? 'checked' : ''}> ${name}</label> ${w.secrets?.[k] ? '<span class="basis">token stored</span>' : ''}</legend>
+      <p class="faint">${esc(help)}</p>
+      <label for="su-${k}-tok">Token</label> <input type="password" id="su-${k}-tok" autocomplete="off" spellcheck="false" placeholder="${w.secrets?.[k] ? 'leave blank to keep the stored token' : ''}">
+      <label><input type="checkbox" id="su-${k}-w" ${w[k]?.allow_writes ? 'checked' : ''}> Allow the dashboard to make changes in ${name}</label></fieldset>`).join('')}
+    <div id="su-out" aria-live="polite"></div>
+    <div class="line"><button class="btn primary" type="submit">Check and save</button> <button class="btn" type="button" id="su-skip">Not now</button></div></form>`);
+  $('#su-ws').onchange = (e) => openSetup(e.target.value);
+  $('#su-skip').onclick = async () => { await api('/api/setup', { workspace: w.id, providers: {} }).catch(() => {}); closeModal(); };
+  $('#setup-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const providers = {};
+    for (const [k] of prov) if ($(`#su-${k}-on`).checked) providers[k] = { token: $(`#su-${k}-tok`).value.trim(), allow_writes: $(`#su-${k}-w`).checked };
+    const btn = e.submitter; if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/setup', { workspace: w.id, providers });
+      for (const [k] of prov) $(`#su-${k}-tok`).value = '';
+      $('#su-out').innerHTML = `<ul>${r.results.map((x) => `<li>${esc(x.provider)}: ${x.error ? `<span class="st bad">not saved</span> ${esc(x.error)}` : `<span class="st ok">saved</span> acting as <strong>${esc(x.who.login)}</strong>${x.who.scopes ? ` <span class="faint">(scopes: ${esc(x.who.scopes)})</span>` : ''}`}</li>`).join('')}</ul>`;
+      await reboot();
+    } catch (err) { toast(err.message, true); }
+    if (btn) btn.disabled = false;
+  };
 }
 
 async function linkItem(src) {
@@ -570,13 +649,15 @@ async function renderSettingsTab(tab) {
     const me = (w.identities || []).find((i) => i.me) || {};
     const src = w.notion?.sources || [];
     el.innerHTML = `<div class="line"><label for="ws-pick">Workspace</label> <select id="ws-pick">${S.boot.workspaces.map((x) => `<option value="${esc(x.id)}" ${x.id === w.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="">+ New workspace</option></select>
-      ${w.demo ? '<span class="basis">demo fixtures</span>' : ''}</div>
+      ${w.demo ? '<span class="basis">demo fixtures</span>' : ''} <button class="btn small" type="button" id="ws-setup">Set up credentials…</button></div>
+      <p class="faint">Credentials are kept server-side in: ${esc(S.boot.secret_backend || '')}. They are never sent back to the browser.</p>
       <form id="ws-form" class="form">
         <label for="f-id">ID</label><input type="text" id="f-id" class="mono" value="${esc(w.id)}" ${w.id ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
         <label for="f-name">Name</label><input type="text" id="f-name" value="${esc(w.name)}">
         <label for="f-sync">Sync every (minutes)</label><input type="text" id="f-sync" value="${esc(w.sync_minutes || 5)}">
-        <fieldset class="full"><legend>Shortcut (read-only)</legend><div class="form">
+        <fieldset class="full"><legend>Shortcut</legend><div class="form">
           <label for="f-sc-en">Enabled</label><input type="checkbox" id="f-sc-en" ${w.shortcut?.enabled ? 'checked' : ''}>
+          <label for="f-sc-w">Allow changes (state, owner, comments)</label><input type="checkbox" id="f-sc-w" ${w.shortcut?.allow_writes ? 'checked' : ''}>
           <label for="f-sc-tok">API token ${w.secrets?.shortcut ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-sc-tok" placeholder="${w.secrets?.shortcut ? '•••• (leave blank to keep)' : 'Shortcut API token'}" autocomplete="off">
           <label for="f-sc-owner">Owner (mention name)</label><input type="text" id="f-sc-owner" class="mono" value="${esc(w.shortcut?.owner || '')}">
           <label for="f-sc-wf">Workflow</label><input type="text" id="f-sc-wf" value="${esc(w.shortcut?.workflow || '')}">
@@ -585,16 +666,18 @@ async function renderSettingsTab(tab) {
           <label for="f-sc-epic">Upcoming epic states</label><textarea id="f-sc-epic">${esc(lines(w.shortcut?.epic_states))}</textarea>
           <label for="f-sc-team">Include team stories in active epics</label><input type="checkbox" id="f-sc-team" ${w.shortcut?.include_team ? 'checked' : ''}>
         </div></fieldset>
-        <fieldset class="full"><legend>GitHub (read-only)</legend><div class="form">
+        <fieldset class="full"><legend>GitHub</legend><div class="form">
           <label for="f-gh-en">Enabled</label><input type="checkbox" id="f-gh-en" ${w.github?.enabled ? 'checked' : ''}>
-          <label for="f-gh-tok">Token ${w.secrets?.github ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-gh-tok" placeholder="${w.secrets?.github ? '•••• (leave blank to keep)' : 'Fine-grained token: Pull requests, Checks, Commit statuses, Metadata (read)'}" autocomplete="off">
+          <label for="f-gh-w">Allow changes (comment, review, re-run, merge)</label><input type="checkbox" id="f-gh-w" ${w.github?.allow_writes ? 'checked' : ''}>
+          <label for="f-gh-tok">Token ${w.secrets?.github ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-gh-tok" placeholder="${w.secrets?.github ? '•••• (leave blank to keep)' : 'Fine-grained token (see README for permissions)'}" autocomplete="off">
           <label for="f-gh-gh">Use <code>gh auth token</code> if no token</label><input type="checkbox" id="f-gh-gh" ${w.github?.use_gh ? 'checked' : ''}>
           <label for="f-gh-login">My login</label><input type="text" id="f-gh-login" class="mono" value="${esc(w.github?.login || '')}">
           <label for="f-gh-repos">Repositories (owner/name)</label><textarea id="f-gh-repos" class="mono">${esc(lines(w.github?.repos))}</textarea>
         </div></fieldset>
-        <fieldset class="full"><legend>Notion (read-only, configured data sources only)</legend><div class="form">
+        <fieldset class="full"><legend>Notion (configured data sources only)</legend><div class="form">
           <label for="f-no-en">Enabled</label><input type="checkbox" id="f-no-en" ${w.notion?.enabled ? 'checked' : ''}>
-          <label for="f-no-tok">Integration token ${w.secrets?.notion ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-no-tok" placeholder="${w.secrets?.notion ? '•••• (leave blank to keep)' : 'Internal integration secret (read content only)'}" autocomplete="off">
+          <label for="f-no-w">Allow changes (status, comments)</label><input type="checkbox" id="f-no-w" ${w.notion?.allow_writes ? 'checked' : ''}>
+          <label for="f-no-tok">Integration token ${w.secrets?.notion ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-no-tok" placeholder="${w.secrets?.notion ? '•••• (leave blank to keep)' : 'Internal integration secret'}" autocomplete="off">
           <label class="full">Data sources — one per line: <code>data_source_id | name | title prop | status prop | owner prop | priority prop | Shortcut-epic prop | date prop | active values; | next values;</code></label>
           <textarea id="f-no-src" class="full mono">${esc(src.map((s) => [s.id, s.name, s.title_prop, s.status_prop, s.owner_prop, s.priority_prop, s.epic_prop, s.date_prop, (s.active_values || []).join(';'), (s.next_values || []).join(';')].join(' | ')).join('\n'))}</textarea>
         </div></fieldset>
@@ -613,6 +696,7 @@ async function renderSettingsTab(tab) {
         <div class="full line"><button class="btn primary" type="submit">Save</button> ${w.id ? `<button class="btn" type="button" id="ws-sync">Sync now</button> <button class="btn danger" type="button" id="ws-delete">Delete workspace</button>` : ''}
           ${w.demo ? `<button class="btn" type="button" id="ws-demo-fail" title="Simulate an unauthorised GitHub connector">Toggle simulated GitHub failure</button>` : ''}</div>
       </form>`;
+    $('#ws-setup').onclick = () => openSetup(w.id && !w.demo ? w.id : '');
     $('#ws-pick').onchange = (e) => { S.settingsWS = e.target.value; renderSettingsTab('workspaces'); };
     $('#ws-form').onsubmit = (e) => { e.preventDefault(); saveWorkspace(w); };
     $('#ws-sync') && ($('#ws-sync').onclick = () => api('/api/sync', { workspace: w.id }).then(() => toast('Sync started')));
@@ -873,9 +957,9 @@ async function saveWorkspace(prev) {
   envs[li] = { ...envs[li], id: v('f-env-id') || 'local', host: envs[li].host || 'local', kind: 'local', profile: v('f-env-profile'), roots: splitLines(v('f-env-roots')), enabled: c('f-env-en') };
   const ws = {
     ...prev, id: v('f-id'), name: v('f-name') || v('f-id'), sync_minutes: Math.max(1, parseInt(v('f-sync'), 10) || 5),
-    shortcut: { ...prev.shortcut, enabled: c('f-sc-en'), owner: v('f-sc-owner'), workflow: v('f-sc-wf'), ready_states: splitLines(v('f-sc-ready')), active_states: splitLines(v('f-sc-active')), epic_states: splitLines(v('f-sc-epic')), include_team: c('f-sc-team') },
-    github: { ...prev.github, enabled: c('f-gh-en'), use_gh: c('f-gh-gh'), login: v('f-gh-login'), repos: splitLines(v('f-gh-repos')) },
-    notion: { enabled: c('f-no-en'), sources },
+    shortcut: { ...prev.shortcut, enabled: c('f-sc-en'), owner: v('f-sc-owner'), workflow: v('f-sc-wf'), ready_states: splitLines(v('f-sc-ready')), active_states: splitLines(v('f-sc-active')), epic_states: splitLines(v('f-sc-epic')), include_team: c('f-sc-team'), allow_writes: c('f-sc-w') },
+    github: { ...prev.github, enabled: c('f-gh-en'), use_gh: c('f-gh-gh'), login: v('f-gh-login'), repos: splitLines(v('f-gh-repos')), allow_writes: c('f-gh-w') },
+    notion: { ...prev.notion, enabled: c('f-no-en'), sources, allow_writes: c('f-no-w') },
     environments: envs,
     identities: [{ name: 'Me', me: true, shortcut: v('f-me-sc'), github: v('f-me-gh'), notion: v('f-me-no') }],
   };
