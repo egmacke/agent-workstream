@@ -25,6 +25,7 @@ import (
 	"github.com/egmacke/agent-tracker/internal/core"
 	"github.com/egmacke/agent-tracker/internal/peer"
 	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-tracker/internal/vault"
 	"github.com/egmacke/agent-tracker/internal/web"
 )
 
@@ -49,6 +50,8 @@ func main() {
 		os.Exit(remoteCmd(args))
 	case "peer":
 		os.Exit(peerCmd(args))
+	case "setup":
+		os.Exit(setupCmd(args))
 	case "paths":
 		p := defaultPaths()
 		for _, k := range []string{"config", "data", "db", "bridge", "env"} {
@@ -57,7 +60,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|bench|doctor|paths|version|node|remote|peer] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|bench|doctor|paths|version|node|remote|peer] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -171,9 +174,17 @@ func build(o options) (*web.Server, *app.App, error) {
 		return nil, nil, fmt.Errorf("refusing to bind %s: only loopback is allowed (set AGENT_TRACKER_ALLOW_NONLOOPBACK=1 and AGENT_TRACKER_ALLOWED_HOSTS to override)", o.addr)
 	}
 	_ = port
-	st, err := store.Open(paths["db"])
+	var st *store.Store
+	if o.bench {
+		st, err = store.Open(paths["db"]) // fixtures only: no credentials
+	} else {
+		st, err = openStoreWithVault(paths, log)
+	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if !o.bench {
+		log.Info("credentials", "store", st.SecretBackend())
 	}
 	if err := seed(st, o.demo, o.bench); err != nil {
 		return nil, nil, err
@@ -330,6 +341,11 @@ func doctor() int {
 		check("data dir", false, err.Error())
 	} else {
 		check("data dir", true, p["data"])
+	}
+	if d, err := vault.Describe(secretMode(p), filepath.Join(p["config"], "secret.key")); err != nil {
+		check("credential store", false, err.Error())
+	} else {
+		check("credential store", true, d)
 	}
 	cl := claudePath()
 	check("claude CLI", cl != "", cl)

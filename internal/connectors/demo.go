@@ -53,6 +53,9 @@ func (d *demo) Sync(ctx context.Context, ws core.Workspace, _ string, _ string) 
 	snap.Full = true
 	for _, it := range data.items {
 		if it.Provider == d.provider {
+			if !applyDemoEdit(&it) {
+				continue
+			}
 			it.SyncedAt = time.Now()
 			snap.Items = append(snap.Items, it)
 		}
