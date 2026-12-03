@@ -257,12 +257,19 @@ type GitHubCfg struct {
 	// AllowWrites lets the dashboard comment, review, request reviewers,
 	// re-run checks and merge (off: read-only).
 	AllowWrites bool `json:"allow_writes,omitempty"`
+	// OAuthClientID / OAuthApp: the GitHub App (github-app) or OAuth App
+	// (oauth-app) used to sign in with the device flow. Not secret.
+	OAuthClientID string `json:"oauth_client_id,omitempty"`
+	OAuthApp      string `json:"oauth_app,omitempty"`
 }
 
 type NotionCfg struct {
 	Enabled     bool           `json:"enabled"`
 	Sources     []NotionSource `json:"sources"`
 	AllowWrites bool           `json:"allow_writes,omitempty"` // let the dashboard set status and comment
+	// OAuthClientID of the user's public Notion integration; its secret
+	// is kept in the vault.
+	OAuthClientID string `json:"oauth_client_id,omitempty"`
 }
 
 // NotionSource maps a Notion data source's properties explicitly.

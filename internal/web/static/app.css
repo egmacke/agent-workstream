@@ -157,3 +157,8 @@ body.login { display: grid; place-items: center; min-height: 100vh; }
 .login-box { max-width: 26rem; padding: 2rem; }
 .login-box input[type=password] { width: 100%; margin: .5rem 0 1rem; }
 .login-box .err { color: var(--bad); }
+
+/* OAuth sign-in inside the setup dialog */
+.setup details.oauth { margin: .4rem 0 .6rem; padding: .4rem .6rem; border: 1px solid var(--line, #8884); border-radius: 6px; }
+.setup details.oauth summary { cursor: pointer; font-weight: 600; }
+.setup .usercode { font-size: 1.2em; letter-spacing: .08em; }

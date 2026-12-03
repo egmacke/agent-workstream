@@ -84,6 +84,7 @@ async function boot() {
   renderSwitcher();
   await loadOverview();
   connectEvents();
+  oauthReturn();
   if (!S.boot.workspaces.length) openSettings('workspaces');
   else if (S.boot.setup_needed && !location.hash) openSetup();
 }
@@ -372,20 +373,22 @@ async function openSetup(wsID = '') {
   if (!real.length) { toast('Add a workspace first (demo workspaces need no credentials)'); openSettings('workspaces'); return; }
   const w = real.find((x) => x.id === wsID) || real[0];
   const prov = [
-    ['shortcut', 'Shortcut', 'API token from Shortcut → Settings → API Tokens.', w.shortcut?.enabled],
+    ['shortcut', 'Shortcut', 'API token from Shortcut → Settings → API Tokens. (Shortcut offers no OAuth sign-in.)', w.shortcut?.enabled],
     ['github', 'GitHub', 'Fine-grained token limited to this workspace\'s repositories. Read: Pull requests, Contents, Metadata, Actions. For changes, also write access to Pull requests and Actions, and to Contents to merge.' + (w.github?.use_gh ? ' Leave empty to keep using the GitHub CLI token.' : ''), w.github?.enabled],
     ['notion', 'Notion', 'Internal integration secret. Capabilities: Read content; for changes also Update content and Insert comments.', w.notion?.enabled],
   ];
   openModal('Set up credentials', `<form id="setup-form" class="setup">
     <p>Workspace <select id="su-ws">${real.map((x) => `<option value="${esc(x.id)}" ${x.id === w.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></p>
     <p class="faint">Each token is checked with its provider, then stored in: <strong>${esc(S.boot.secret_backend || '')}</strong>. Tokens are never shown again or sent to the browser. Changes are off unless you allow them.</p>
-    ${prov.map(([k, name, help, on]) => `<fieldset><legend><label><input type="checkbox" id="su-${k}-on" ${on || w.secrets?.[k] ? 'checked' : ''}> ${name}</label> ${w.secrets?.[k] ? '<span class="basis">token stored</span>' : ''}</legend>
+    ${prov.map(([k, name, help, on]) => `<fieldset><legend><label><input type="checkbox" id="su-${k}-on" ${on || w.secrets?.[k] ? 'checked' : ''}> ${name}</label> ${credLabel(w, k)}</legend>
+      ${oauthBlock(w, k)}
       <p class="faint">${esc(help)}</p>
       <label for="su-${k}-tok">Token</label> <input type="password" id="su-${k}-tok" autocomplete="off" spellcheck="false" placeholder="${w.secrets?.[k] ? 'leave blank to keep the stored token' : ''}">
       <label><input type="checkbox" id="su-${k}-w" ${w[k]?.allow_writes ? 'checked' : ''}> Allow the dashboard to make changes in ${name}</label></fieldset>`).join('')}
     <div id="su-out" aria-live="polite"></div>
     <div class="line"><button class="btn primary" type="submit">Check and save</button> <button class="btn" type="button" id="su-skip">Not now</button></div></form>`);
   $('#su-ws').onchange = (e) => openSetup(e.target.value);
+  wireOAuth(w);
   $('#su-skip').onclick = async () => { await api('/api/setup', { workspace: w.id, providers: {} }).catch(() => {}); closeModal(); };
   $('#setup-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -400,6 +403,74 @@ async function openSetup(wsID = '') {
     } catch (err) { toast(err.message, true); }
     if (btn) btn.disabled = false;
   };
+}
+
+function credLabel(w, k) {
+  const c = w.credentials?.[k];
+  if (c?.kind === 'oauth') return `<span class="basis">signed in${c.account ? ' as ' + esc(c.account) : ''}</span>`;
+  return c?.kind === 'token' ? '<span class="basis">token stored</span>' : '';
+}
+
+// OAuth sign-in, where the provider offers it. GitHub: device flow (enter a
+// code on github.com). Notion: the browser goes to Notion and comes back to
+// /oauth/notion/callback. Tokens stay on the server.
+function oauthBlock(w, k) {
+  if (k === 'github') {
+    const g = w.github || {};
+    return `<details class="oauth" ${g.oauth_client_id ? 'open' : ''}><summary>Sign in with GitHub (recommended)</summary>
+      <p class="faint">Uses your own GitHub App (enable Device Flow in its settings) or OAuth App. Tokens are short-lived and renewed automatically.</p>
+      <label for="su-gh-cid">Client ID</label> <input id="su-gh-cid" spellcheck="false" autocomplete="off" value="${esc(g.oauth_client_id || '')}">
+      <label for="su-gh-app">App type</label> <select id="su-gh-app"><option value="github-app">GitHub App</option><option value="oauth-app" ${g.oauth_app === 'oauth-app' ? 'selected' : ''}>OAuth App</option></select>
+      <button class="btn" type="button" id="su-gh-go">Sign in with GitHub</button>
+      <div id="su-gh-out" aria-live="polite"></div></details>`;
+  }
+  if (k === 'notion') {
+    const n = w.notion || {};
+    return `<details class="oauth" ${n.oauth_client_id ? 'open' : ''}><summary>Connect with Notion OAuth</summary>
+      <p class="faint">Uses your own public Notion integration. Register this redirect URI with it exactly: <code id="su-nt-redir">${esc(location.origin + '/oauth/notion/callback')}</code></p>
+      <label for="su-nt-cid">OAuth client ID</label> <input id="su-nt-cid" spellcheck="false" autocomplete="off" value="${esc(n.oauth_client_id || '')}">
+      <label for="su-nt-sec">OAuth client secret</label> <input type="password" id="su-nt-sec" autocomplete="off" spellcheck="false" placeholder="${w.secrets?.['notion-client-secret'] ? 'leave blank to keep the stored secret' : ''}">
+      <button class="btn" type="button" id="su-nt-go">Connect Notion</button></details>`;
+  }
+  return '';
+}
+
+function wireOAuth(w) {
+  const gh = $('#su-gh-go');
+  if (gh) gh.onclick = async () => {
+    gh.disabled = true;
+    const out = $('#su-gh-out');
+    try {
+      const d = await api('/api/oauth/github/start', { workspace: w.id, client_id: $('#su-gh-cid').value.trim(), app: $('#su-gh-app').value, allow_writes: $('#su-github-w').checked });
+      out.innerHTML = `<p>Open <a href="${esc(d.verification_uri)}" target="_blank" rel="noopener noreferrer">${esc(d.verification_uri)}</a> and enter <strong class="mono usercode">${esc(d.user_code)}</strong></p><p class="faint">Waiting for GitHub…</p>`;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!document.body.contains(out)) return; // dialog closed
+        const st = await api(`/api/oauth/github/status?workspace=${encodeURIComponent(w.id)}`);
+        if (st.status === 'done') { out.innerHTML = `<span class="st ok">signed in</span> as <strong>${esc(st.login)}</strong>`; await reboot(); break; }
+        if (st.status === 'failed') { out.innerHTML = `<span class="st bad">not signed in</span> ${esc(st.error)}`; break; }
+      }
+    } catch (e) { out.innerHTML = `<span class="st bad">not signed in</span> ${esc(e.message)}`; }
+    gh.disabled = false;
+  };
+  const nt = $('#su-nt-go');
+  if (nt) nt.onclick = async () => {
+    nt.disabled = true;
+    try {
+      const r = await api('/api/oauth/notion/start', { workspace: w.id, client_id: $('#su-nt-cid').value.trim(), client_secret: $('#su-nt-sec').value.trim(), allow_writes: $('#su-notion-w').checked });
+      $('#su-nt-sec').value = '';
+      location.assign(r.url);
+    } catch (e) { toast(e.message, true); nt.disabled = false; }
+  };
+}
+
+// Back from Notion's sign-in page.
+function oauthReturn() {
+  const q = new URLSearchParams(location.search);
+  if (!q.get('oauth')) return;
+  if (q.get('ok')) toast('Notion connected');
+  else toast('Notion not connected: ' + (q.get('error') || 'unknown error'), true);
+  history.replaceState(null, '', location.pathname + location.hash);
 }
 
 async function linkItem(src) {

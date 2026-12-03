@@ -93,6 +93,8 @@ You do all setup in **Settings** (the `⚙` button, or press `,`). You do not ne
    | Shortcut | API token (Shortcut has no read-only tokens; the dashboard only reads unless you allow changes) | the same token |
    | GitHub | Fine-grained token for just this workspace's repositories: *Pull requests*, *Contents*, *Metadata*, *Actions*, *Checks*, *Commit statuses* (read). Or keep "use `gh auth token`" on. | *Pull requests* (write) to comment, review, request reviewers and mark ready; *Actions* (write) to re-run failed jobs; *Contents* (write) to merge |
    | Notion | Internal integration with *Read content*, shared with only the project databases you configure | *Update content* (set status) and *Insert comments* |
+
+   GitHub and Notion can also be connected with **OAuth** instead of a pasted token; see [Signing in with OAuth](#signing-in-with-oauth). Shortcut offers only API tokens.
 3. **Notion data sources.** Add one line per data source and map the properties explicitly: title, status, owner, priority, Shortcut epic, date, and the status values that mean active and next. The app queries only these data sources and never crawls the workspace. A Shortcut epic URL or number in the mapped epic property links that Notion page to the epic, so the two appear together.
 4. **Workstreams.** Each workstream filters a workspace by epic ids, labels, repositories, worktree paths or explicit items. Records linked to those (PRs, stories, projects) follow.
 5. **Claude.** You can install lifecycle hooks here (optional, see below) and view the capability matrix.
@@ -394,6 +396,24 @@ How changes are kept safe:
 - **Audited.** Every change and every refused change is written to the `audit` table (comment text is not; only its length). The provider is re-synced afterwards so the dashboard shows the result.
 
 Demo workspaces apply changes to their in-memory fixtures only.
+
+### Signing in with OAuth
+
+OAuth uses an app that **you** register, so no third party holds a client secret for your data. Its tokens go into the same sealed store as pasted tokens, are never sent to the browser, and are renewed automatically shortly before they expire. If a provider refuses a token, the dashboard renews it once and retries. If renewal is impossible (the grant was revoked, or not used for months), the sync error says to sign in again.
+
+**GitHub (device flow).** Nothing on GitHub needs to reach this machine, so this works over SSH, from the network UI, or from `agent-tracker setup`.
+
+1. Create a **GitHub App** (recommended: Settings → Developer settings → GitHub Apps → New). A callback URL is not used; enter any URL you own. Under *Identifying and authorizing users*, tick **Enable Device Flow**. Give it repository permissions: *Pull requests*, *Contents*, *Metadata*, *Actions*, *Checks*, *Commit statuses* (read); for changes, *Pull requests* and *Actions* (write), and *Contents* (write) to merge. Install it on only the repositories this workspace tracks. A user token can never do more than both the app and you can.
+   Or create an **OAuth App** with device flow enabled. It asks for the `repo` scope, which covers all your repositories, so prefer the GitHub App.
+2. In the setup dialog, open **Sign in with GitHub**. Enter the app's *Client ID* (not secret, no client secret needed) and its type, then **Sign in with GitHub**. Open the link shown, enter the code, and approve. GitHub App tokens last 8 hours and are renewed with a single-use refresh token, valid for 6 months.
+
+**Notion (authorization code).** Notion sends the browser back to the dashboard.
+
+1. Create a **public integration** at notion.so/profile/integrations, with the capabilities from the table above. Note its *OAuth client ID* and *client secret*.
+2. Add the redirect URI that the setup dialog shows, exactly, for example `http://127.0.0.1:7788/oauth/notion/callback` on this machine or `https://<host>:7788/oauth/notion/callback` over the network. Register each address you sign in from.
+3. In the setup dialog, open **Connect with Notion OAuth**, enter the ID and secret, and **Connect Notion**. In Notion, pick only the databases the workspace uses. The client secret is sealed in the store, because every renewal needs it.
+
+The redirect back carries no sign-in cookie (it comes from notion.com, and the cookie is `SameSite=Strict`). It is accepted only with the single-use `state` that the dashboard issued to a signed-in user less than 10 minutes before. In a terminal, `agent-tracker setup` prints the Notion address, then asks you to paste the address the browser lands on.
 
 ### Credential storage
 

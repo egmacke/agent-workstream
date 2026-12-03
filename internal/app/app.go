@@ -16,6 +16,7 @@ import (
 	"github.com/egmacke/agent-tracker/internal/claude"
 	"github.com/egmacke/agent-tracker/internal/connectors"
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/oauth"
 	"github.com/egmacke/agent-tracker/internal/store"
 )
 
@@ -30,6 +31,9 @@ type App struct {
 	Claude *claude.Manager
 	Log    *slog.Logger
 	Hub    *Hub
+	OAuth  *oauth.Client
+
+	oauth oauthState
 
 	real map[string]connectors.Connector
 	demo map[string]connectors.Connector
@@ -52,6 +56,8 @@ type cached struct {
 func New(cfg Config, st *store.Store, cm *claude.Manager, log *slog.Logger) *App {
 	h := connectors.NewHTTP()
 	a := &App{Cfg: cfg, Store: st, Claude: cm, Log: log, Hub: NewHub(), running: map[string]bool{}, cache: map[string]cached{}}
+	a.OAuth = oauth.NewClient()
+	a.oauthInit()
 	a.real = map[string]connectors.Connector{
 		"shortcut": connectors.NewShortcut(h, ""),
 		"github":   connectors.NewGitHub(h, ""),
@@ -123,19 +129,6 @@ func enabled(ws core.Workspace, source string) bool {
 
 var Sources = []string{"shortcut", "github", "notion"}
 
-func (a *App) token(ws core.Workspace, source string) string {
-	if ws.Demo {
-		return "demo"
-	}
-	if t := a.Store.Secret(ws.ID, source); t != "" {
-		return t
-	}
-	if source == "github" && ws.GitHub.UseGH {
-		return a.ghToken()
-	}
-	return ""
-}
-
 // ghToken reads a token from the GitHub CLI (cached; avoids frequent spawning).
 func (a *App) ghToken() string {
 	a.mu.Lock()
@@ -181,13 +174,7 @@ func (a *App) SyncNow(ctx context.Context, wsID, source string) error {
 		a.mu.Unlock()
 		a.Changed()
 	}()
-	tok := a.token(ws, source)
 	start := time.Now()
-	if tok == "" {
-		err := errors.New("no credentials configured")
-		a.Store.RecordSync(wsID, source, start, err, 0, "")
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	c := a.connector(ws, source)
@@ -196,7 +183,11 @@ func (a *App) SyncNow(ctx context.Context, wsID, source string) error {
 	if rand.Intn(6) == 0 {
 		cursor = ""
 	}
-	snap, err := c.Sync(ctx, ws, tok, cursor)
+	var snap core.Snapshot
+	tok, err := a.withCredential(ctx, ws, source, func(tok string) (err error) {
+		snap, err = c.Sync(ctx, ws, tok, cursor)
+		return err
+	})
 	if err != nil {
 		a.Log.Warn("sync failed", "workspace", wsID, "source", source, "err", redact(err.Error(), tok))
 		a.Store.RecordSync(wsID, source, start, errors.New(redact(err.Error(), tok)), 0, "")
