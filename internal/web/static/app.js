@@ -770,6 +770,76 @@ function renderRemoteTab(el) {
   if (typeof renderPeers === 'function') renderPeers($('#peers-section'));
 }
 
+async function renderPeers(el) {
+  let p;
+  try { p = await api('/api/peers'); } catch (err) { el.innerHTML = `<p class="faint">${esc(err.message)}</p>`; return; }
+  const status = (id) => (p.status || []).find((r) => r.kind === 'peer' && r.env === 'peer:' + id);
+  const pretty = (fp) => (fp || '').replace(/(.{4})(?=.)/g, '$1 ');
+  const peerRows = (p.peers || []).map((x) => {
+    const st = status(x.id);
+    const badge = !x.enabled ? '<span class="st idle">disabled</span>' : !st ? '<span class="st idle">not connected yet</span>'
+      : st.connected ? `<span class="st ok">connected</span> ${st.control ? '<span class="basis">control granted</span>' : '<span class="basis">read-only</span>'}`
+        : `<span class="st bad">unreachable</span> <span class="faint">${esc(st.error || '')}</span>`;
+    return `<div class="card"><div class="line"><strong>${esc(x.name)}</strong> <span class="mono faint">${esc(x.id)}</span> ${badge}</div>
+      <dl class="kv"><dt>Address</dt><dd class="mono">${esc(x.addr)}</dd><dt>Pinned fingerprint</dt><dd class="mono">${esc(pretty(x.fingerprint))}</dd>
+      ${st?.host ? `<dt>Host</dt><dd class="mono">${esc(st.host)}</dd>` : ''}${st?.last_ok ? `<dt>Last contact</dt><dd>${esc(ago(st.last_ok))}</dd>` : ''}</dl>
+      <div class="line"><button class="btn" data-peer-test="${esc(x.id)}">Test connection</button>
+      <button class="btn" data-peer-edit="${esc(x.id)}">Edit</button>
+      <button class="btn danger" data-peer-del="${esc(x.id)}">Remove</button></div></div>`;
+  }).join('');
+  const grantRows = (p.grants || []).map((g) => `<li><strong>${esc(g.name)}</strong> ${g.control ? '<span class="basis">control</span>' : '<span class="basis">read-only</span>'}
+      <span class="mono faint">${esc(pretty(g.fingerprint))}</span> <button class="small" data-grant-del="${esc(g.fingerprint)}">Revoke</button></li>`).join('');
+  const ed = (p.peers || []).find((x) => x.id === S.editPeer) || null;
+  const e = ed || { id: '', name: '', addr: '', fingerprint: '', enabled: true, workspace: '' };
+  el.innerHTML = `<h3>Other agent-tracker instances</h3>
+    <p class="faint">Mirror the sessions of another agent-tracker instance (on another machine) and, if it allows, control them. The other instance stays in charge of its sessions and applies its own roots and checks. Traffic is mutual TLS 1.3, and both sides pin each other's certificate fingerprint, so no certificate authority is involved.</p>
+    <dl class="kv"><dt>This instance</dt><dd class="mono">${p.fingerprint ? esc(p.pretty) : esc(p.error || 'no identity')}</dd>
+      <dt>Peer listener</dt><dd>${p.listen ? `<span class="mono">${esc(p.listen)}</span>` : 'off. Start with <code>--peer-listen 0.0.0.0:7790</code> (or AGENT_TRACKER_PEER_LISTEN in the env file) to let allowed instances connect here.'}</dd></dl>
+    <h4>Mirrored here</h4>${peerRows || '<p class="faint">None.</p>'}
+    <form id="peer-form" class="form">
+      <label for="p-id">Peer id</label><input type="text" id="p-id" class="mono" value="${esc(e.id)}" ${ed ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
+      <label for="p-name">Name</label><input type="text" id="p-name" value="${esc(e.name)}">
+      <label for="p-addr">Address (host:port of its peer listener)</label><input type="text" id="p-addr" class="mono" value="${esc(e.addr)}" required>
+      <label for="p-fp">Its fingerprint (<code>agent-tracker peer id</code> there)</label><input type="text" id="p-fp" class="mono" value="${esc(pretty(e.fingerprint))}" required>
+      <label for="p-ws">Show its sessions in</label><select id="p-ws"><option value="">(by repository / path)</option>${S.boot.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === e.workspace ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+      <label for="p-en">Enabled</label><input type="checkbox" id="p-en" ${e.enabled ? 'checked' : ''}>
+      <div class="full line"><button class="btn primary" type="submit">${ed ? 'Save' : 'Add instance'}</button>${ed ? ' <button class="btn" type="button" id="peer-cancel">Cancel</button>' : ''}</div></form>
+    <h4>Allowed to connect here</h4>
+    <ul class="plain">${grantRows || '<li class="faint">No instance is allowed.</li>'}</ul>
+    <form id="grant-form" class="form">
+      <label for="g-name">Name</label><input type="text" id="g-name" required>
+      <label for="g-fp">Its fingerprint</label><input type="text" id="g-fp" class="mono" required>
+      <label for="g-ctl">Allow control</label><input type="checkbox" id="g-ctl">
+      <p class="full faint">Read-only lets it see sessions, requests and transcripts. Control also lets it start and resume sessions in this instance's environments and roots, send messages, interrupt, and answer prompts.</p>
+      <div class="full"><button class="btn primary" type="submit">Allow</button></div></form>`;
+  const v = (id) => $('#' + id).value.trim();
+  $('#peer-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/peers', { id: v('p-id'), name: v('p-name'), addr: v('p-addr'), fingerprint: v('p-fp'), workspace: v('p-ws'), enabled: $('#p-en').checked });
+      S.editPeer = ''; toast('Saved. Connecting…');
+      setTimeout(async () => { await reboot(); renderSettingsTab('remote'); }, 1500);
+    } catch (err) { toast(err.message, true); }
+  };
+  $('#peer-cancel') && ($('#peer-cancel').onclick = () => { S.editPeer = ''; renderSettingsTab('remote'); });
+  $('#grant-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const ctl = $('#g-ctl').checked;
+    if (ctl && !confirm('Allow this instance to start sessions and answer Claude prompts here?')) return;
+    try { await api('/api/peer-grants', { name: v('g-name'), fingerprint: v('g-fp'), control: ctl }); toast('Allowed'); renderPeers(el); } catch (err) { toast(err.message, true); }
+  };
+  $$('[data-grant-del]', el).forEach((b) => { b.onclick = async () => { if (!confirm('Revoke this instance? Its next request is refused.')) return; await api('/api/peer-grants/delete', { fingerprint: b.dataset.grantDel }); renderPeers(el); }; });
+  $$('[data-peer-edit]', el).forEach((b) => { b.onclick = () => { S.editPeer = b.dataset.peerEdit; renderPeers(el); }; });
+  $$('[data-peer-del]', el).forEach((b) => { b.onclick = async () => { if (!confirm('Stop mirroring this instance? Its mirrored sessions are removed here.')) return; await api('/api/peers/delete', { id: b.dataset.peerDel }); setTimeout(async () => { await reboot(); renderSettingsTab('remote'); }, 500); }; });
+  $$('[data-peer-test]', el).forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Connecting…';
+      try { const r = await api('/api/peers/test', { id: b.dataset.peerTest }); toast('Connected to ' + (r.status.host || r.status.target) + (r.status.control ? ' (control granted)' : ' (read-only)')); } catch (err) { toast(err.message, true); }
+      await reboot(); renderSettingsTab('remote');
+    };
+  });
+}
+
 function streamForm(s) {
   return `<form class="form stream-form card" data-id="${esc(s.id)}">
     <label>ID</label><input type="text" name="id" class="mono" value="${esc(s.id)}" ${s.id ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
@@ -833,10 +903,11 @@ async function reboot() {
 function openNewSession(opts = {}) {
   const envs = [];
   for (const w of S.boot.workspaces) for (const e of w.environments || []) if (e.enabled && !envs.some((x) => x.id === e.id)) envs.push({ ...e, ws: w.id });
+  for (const e of S.boot.peer_envs || []) envs.push({ ...e, ws: e.workspace || '', label: `${e.remote_env} on ${e.peer_name} (${e.host})` });
   const env0 = envs.find((e) => e.ws === (S.ws === 'all' ? envs[0]?.ws : S.ws)) || envs[0];
   openModal(opts.resume ? 'Resume Claude session' : 'New Claude session', `
     <form id="ns-form" class="form">
-      <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${esc(e.id)}${e.kind === 'ssh' ? ' (ssh ' + esc(e.ssh?.host || '') + ')' : ''} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
+      <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${e.label ? esc(e.label) : esc(e.id)}${e.kind === 'ssh' ? ' (ssh ' + esc(e.ssh?.host || e.host || '') + ')' : ''} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
       <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}" required>
       ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}
       <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>

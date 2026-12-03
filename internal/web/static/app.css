@@ -146,3 +146,6 @@ table.matrix th { background: var(--panel-2); }
 .toast.err { background: var(--bad); color: #fff; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+ul.plain { list-style: none; padding: 0; margin: 0 0 .75rem; }
+ul.plain li { padding: .25rem 0; }
+h4 { margin: 1rem 0 .4rem; font-size: .95rem; }

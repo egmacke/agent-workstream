@@ -18,12 +18,14 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egmacke/agent-tracker/internal/app"
 	"github.com/egmacke/agent-tracker/internal/claude"
 	"github.com/egmacke/agent-tracker/internal/connectors"
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/peer"
 )
 
 //go:embed static
@@ -37,10 +39,28 @@ type Server struct {
 	Version   string
 	Paths     map[string]string
 	Started   time.Time
-	allowed   map[string]bool // allowed Host / Origin host:port values
+	// Peer is this instance's TLS identity for other agent-tracker instances.
+	Peer       *peer.Identity
+	PeerError  string          // why there is no identity
+	PeerListen string          // address of the peer listener, "" when off
+	allowed    map[string]bool // allowed Host / Origin host:port values
+	stopOnce   sync.Once
+	stop       chan struct{}
+}
+
+// Stop ends long-lived event streams so a graceful shutdown is quick.
+func (s *Server) Stop() {
+	s.stopOnce.Do(func() {
+		if s.stop != nil {
+			close(s.stop)
+		}
+	})
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.stop == nil {
+		s.stop = make(chan struct{})
+	}
 	s.allowed = map[string]bool{}
 	_, port, _ := net.SplitHostPort(s.Addr)
 	host, _, _ := net.SplitHostPort(s.Addr)
@@ -75,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	get("/api/events", s.events)
 	get("/api/diagnostics", s.diagnostics)
 	get("/api/hooks/snippet", s.hookSnippet)
+	get("/api/peers", s.peersInfo)
 
 	post("/api/select", s.selectWS)
 	post("/api/settings", s.settings)
@@ -98,6 +119,11 @@ func (s *Server) Handler() http.Handler {
 	post("/api/environments/delete", s.deleteEnvironment)
 	post("/api/environments/test", s.testEnvironment)
 	post("/api/environments/hooks", s.environmentHooks)
+	post("/api/peers", s.savePeer)
+	post("/api/peers/delete", s.deletePeer)
+	post("/api/peers/test", s.testPeer)
+	post("/api/peer-grants", s.saveGrant)
+	post("/api/peer-grants/delete", s.deleteGrant)
 	post("/api/hooks/install", s.hooksInstall)
 	post("/api/hooks/uninstall", s.hooksUninstall)
 	post("/api/demo/fail", s.demoFail)
@@ -195,7 +221,7 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		"workspaces": views, "workstreams": streams,
 		"selected": map[string]string{"workspace": st.Setting("sel.workspace"), "workstream": st.Setting("sel.workstream")},
 		"theme":    st.Setting("theme"), "capabilities": s.App.Claude.Capabilities(), "host": s.App.Claude.Host(),
-		"demo": s.App.Cfg.Demo, "version": s.Version, "hooks": hookStatus(s.App),
+		"demo": s.App.Cfg.Demo, "version": s.Version, "hooks": hookStatus(s.App), "peer_envs": s.App.Claude.PeerEnvironments(),
 	})
 }
 
@@ -254,6 +280,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.stop:
 			return
 		case ev := <-ch:
 			fmt.Fprintf(w, "event: %s\ndata: %d\n\n", ev, s.App.Store.Version())

@@ -62,6 +62,10 @@ if [ ! -f "$ENV_FILE" ]; then
     [ -n "$NODE" ] && echo "AGENT_TRACKER_NODE=$NODE"
     [ -n "$CLAUDE" ] && echo "AGENT_TRACKER_CLAUDE=$CLAUDE"
     echo "AGENT_TRACKER_DEMO=$DEMO"
+    echo "# Accept other agent-tracker instances (mutual TLS, only fingerprints you allow):"
+    echo "#AGENT_TRACKER_PEER_LISTEN=0.0.0.0:7790"
+    echo "# ssh-agent for SSH environments (or use a dedicated, restricted key):"
+    echo "#SSH_AUTH_SOCK=/run/user/$(id -u)/ssh-agent.socket"
   } > "$ENV_FILE"
   chmod 600 "$ENV_FILE"
 elif [ "$DEMO" = 1 ]; then

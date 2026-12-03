@@ -300,6 +300,26 @@ type SSHTarget struct {
 	HookPort      int    `json:"hook_port,omitempty"`       // >0: node relays Claude hooks received on the remote's 127.0.0.1:<port>
 }
 
+// Peer is another agent-tracker instance whose Claude sessions this
+// dashboard mirrors and, if that instance grants it, controls. Traffic is
+// mutual TLS 1.3 with the peer's certificate pinned.
+type Peer struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Addr        string `json:"addr"`        // host:port of the peer's --peer-listen address
+	Fingerprint string `json:"fingerprint"` // the peer's certificate SHA-256
+	Enabled     bool   `json:"enabled"`
+	Workspace   string `json:"workspace,omitempty"` // optional: show its sessions in this workspace
+}
+
+// PeerGrant lets another instance connect to this one's peer listener.
+type PeerGrant struct {
+	Name        string    `json:"name"`
+	Fingerprint string    `json:"fingerprint"`
+	Control     bool      `json:"control"` // may start sessions, send messages and answer prompts here
+	Added       time.Time `json:"added"`
+}
+
 // Identity maps a person across providers.
 type Identity struct {
 	Name     string `json:"name"`
