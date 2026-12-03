@@ -3,8 +3,10 @@ package web
 import (
 	"errors"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // POST /api/oauth/github/start {workspace, client_id, app, allow_writes}
@@ -96,6 +98,22 @@ func (s *Server) notionCallback(w http.ResponseWriter, r *http.Request) {
 	finishCallback(s, w, "notion", "Notion", err)
 }
 
+// shortcutRedirect is the callback Shortcut sends the browser to. Shortcut
+// approves only loopback redirect URIs, so it is always this machine's
+// loopback address: from this machine the sign-in completes by itself;
+// from another device the browser lands on an address it cannot open,
+// and the user pastes that address back (paste is true).
+func (s *Server) shortcutRedirect(r *http.Request) (redirect string, paste bool) {
+	if loopbackPeer(r) && r.TLS == nil && s.allowed[r.Host] {
+		return callbackURL(r, "shortcut"), false
+	}
+	_, port, _ := net.SplitHostPort(s.Addr)
+	if port == "" {
+		port = "7788"
+	}
+	return "http://127.0.0.1:" + port + "/oauth/shortcut/callback", true
+}
+
 // POST /api/oauth/shortcut/start {workspace, allow_writes}
 func (s *Server) shortcutLoginStart(w http.ResponseWriter, r *http.Request) {
 	var b struct {
@@ -106,13 +124,37 @@ func (s *Server) shortcutLoginStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	redirect := callbackURL(r, "shortcut")
+	redirect, paste := s.shortcutRedirect(r)
 	u, err := s.App.StartShortcutLogin(r.Context(), b.Workspace, redirect, b.AllowWrites)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{"url": u, "redirect_uri": redirect})
+	writeJSON(w, 200, map[string]any{"url": u, "redirect_uri": redirect, "paste": paste})
+}
+
+// POST /api/oauth/shortcut/finish {url}: the address the browser landed on
+// after approving in Shortcut, pasted back when the sign-in was started
+// from another device. Needs a signed-in session, unlike the callback.
+func (s *Server) shortcutLoginFinish(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		URL string `json:"url"`
+	}
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(b.URL))
+	if err != nil || len(b.URL) > 4096 || !strings.HasSuffix(u.Path, "/oauth/shortcut/callback") {
+		fail(w, errors.New("paste the whole address the browser was sent to; it ends in /oauth/shortcut/callback?code=…"))
+		return
+	}
+	q := u.Query()
+	if _, err := s.App.FinishShortcutLogin(r.Context(), q.Get("state"), q.Get("code"), q.Get("error")); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // GET /oauth/shortcut/callback?code=&state=  Shortcut's redirect back;

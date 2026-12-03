@@ -425,7 +425,8 @@ function oauthBlock(w, k) {
   if (k === 'shortcut') {
     return `<details class="oauth" open><summary>Sign in with Shortcut (recommended)</summary>
       <p class="faint">Nothing to register: the dashboard registers itself with Shortcut, then you approve access there. It asks to read, and to change stories and comments only if you allow changes below. Tokens renew automatically.</p>
-      <button class="btn" type="button" id="su-sc-go">Sign in with Shortcut</button></details>`;
+      <button class="btn" type="button" id="su-sc-go">Sign in with Shortcut</button>
+      <div id="su-sc-out" aria-live="polite"></div></details>`;
   }
   if (k === 'github') {
     const g = w.github || {};
@@ -470,8 +471,22 @@ function wireOAuth(w) {
     sc.disabled = true;
     try {
       const r = await api('/api/oauth/shortcut/start', { workspace: w.id, allow_writes: $('#su-shortcut-w').checked });
-      location.assign(r.url);
-    } catch (e) { toast(e.message, true); sc.disabled = false; }
+      if (!r.paste) { location.assign(r.url); return; }
+      // Shortcut only returns to this machine's loopback address, which this
+      // device cannot open: the user pastes the address back instead.
+      window.open(r.url, '_blank', 'noopener,noreferrer');
+      $('#su-sc-out').innerHTML = `<p>Approve access in the Shortcut tab (<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">open it again</a>). Shortcut then sends that tab to <code>${esc(r.redirect_uri)}</code>, which this device cannot open. Copy that tab's whole address and paste it here.</p>
+        <label for="su-sc-paste">Address</label> <input id="su-sc-paste" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:…/oauth/shortcut/callback?code=…">
+        <button class="btn" type="button" id="su-sc-fin">Finish sign-in</button>`;
+      $('#su-sc-fin').onclick = async () => {
+        try {
+          await api('/api/oauth/shortcut/finish', { url: $('#su-sc-paste').value.trim() });
+          $('#su-sc-out').innerHTML = '<span class="st ok">Shortcut connected</span>';
+          await reboot();
+        } catch (e) { toast(e.message, true); }
+      };
+    } catch (e) { toast(e.message, true); }
+    sc.disabled = false;
   };
   const nt = $('#su-nt-go');
   if (nt) nt.onclick = async () => {

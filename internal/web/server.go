@@ -129,6 +129,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/oauth/github/start", s.githubLoginStart)
 	post("/api/oauth/notion/start", s.notionLoginStart)
 	post("/api/oauth/shortcut/start", s.shortcutLoginStart)
+	post("/api/oauth/shortcut/finish", s.shortcutLoginFinish)
 	post("/api/workstreams", s.saveWorkstream)
 	post("/api/workstreams/delete", s.deleteWorkstream)
 	post("/api/sync", s.sync)
