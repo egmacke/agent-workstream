@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net"
 	"net/http"
 	"os"
 
@@ -9,7 +10,12 @@ import (
 	"github.com/egmacke/agent-tracker/internal/hookcfg"
 )
 
-func (s *Server) hookURL() string { return "http://" + s.Addr + hookcfg.Marker }
+// hookURL always targets loopback: hooks come from this machine, and the
+// listen address may be a wildcard such as 0.0.0.0.
+func (s *Server) hookURL() string {
+	_, port, _ := net.SplitHostPort(s.Addr)
+	return "http://127.0.0.1:" + port + hookcfg.Marker
+}
 
 func (s *Server) hookHandler() map[string]any {
 	host, _ := os.Hostname()

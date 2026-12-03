@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -174,8 +175,8 @@ func build(o options) (*web.Server, *app.App, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("bad --addr: %w", err)
 	}
-	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) && os.Getenv("AGENT_TRACKER_ALLOW_NONLOOPBACK") != "1" {
-		return nil, nil, fmt.Errorf("refusing to bind %s: only loopback is allowed (set AGENT_TRACKER_ALLOW_NONLOOPBACK=1 and AGENT_TRACKER_ALLOWED_HOSTS to override)", o.addr)
+	if !loopbackAddr(host) && o.lanListen != "" {
+		return nil, nil, fmt.Errorf("--addr %s already serves the network (HTTPS with sign-in); drop --lan-listen", o.addr)
 	}
 	_ = port
 	var st *store.Store
@@ -232,19 +233,36 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 		fmt.Fprintln(os.Stderr, "agent-tracker:", err)
 		return 1
 	}
-	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	errc := make(chan error, 4)
+	var hs, hsTLS *http.Server
+	if host, _, _ := net.SplitHostPort(o.addr); !loopbackAddr(host) {
+		// Network address: this machine keeps plain HTTP on loopback; every
+		// other client must use HTTPS and sign in, on the same port.
+		info, tc, err := networkTLS(srv)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-tracker:", err)
+			return 1
+		}
+		info.Addr = o.addr
+		srv.LAN = info
+		hs, hsTLS = srv.DualServers(tc, slogStd(a.Log))
+		go func() { errc <- web.ServeDual(ln, hs, hsTLS) }()
+		logNetwork(a, srv, o.addr)
+	} else {
+		hs = &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+		go func() { errc <- hs.Serve(ln) }()
+	}
 	go a.Claude.Run(ctx)
 	go a.RunSync(ctx)
 	go func() {
 		time.Sleep(3 * time.Second)
 		a.Prewarm()
 	}()
-	a.Log.Info("agent-tracker listening", "url", "http://"+o.addr, "version", version, "db", srv.Paths["db"], "bridge", srv.Paths["bridge"])
-	errc := make(chan error, 1)
-	go func() { errc <- hs.Serve(ln) }()
+	_, port, _ := net.SplitHostPort(o.addr)
+	a.Log.Info("agent-tracker listening", "url", "http://127.0.0.1:"+port+"/", "version", version, "db", srv.Paths["db"], "bridge", srv.Paths["bridge"])
 	var ls *http.Server
 	if o.lanListen != "" {
-		tc, info, err := web.LANTLS(filepath.Join(srv.Paths["config"], "web"), os.Getenv("AGENT_TRACKER_TLS_CERT"), os.Getenv("AGENT_TRACKER_TLS_KEY"))
+		info, tc, err := networkTLS(srv)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-tracker: network listener:", err)
 			return 1
@@ -258,13 +276,7 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 		}
 		ls = &http.Server{Handler: srv.LANHandler(), TLSConfig: tc, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, ErrorLog: slogStd(a.Log)}
 		go func() { errc <- ls.ServeTLS(lln, "", "") }()
-		_, port, _ := net.SplitHostPort(o.lanListen)
-		host, _ := os.Hostname()
-		a.Log.Info("network listener (HTTPS, password login)", "url", "https://"+host+":"+port+"/", "cert_sha256", info.Fingerprint, "cert", info.CertPath,
-			"password_set", a.Store.Setting("web.password") != "")
-		if a.Store.Setting("web.password") == "" {
-			a.Log.Warn("network access needs a password: run `agent-tracker web-password` or set one in Settings on http://" + o.addr)
-		}
+		logNetwork(a, srv, o.lanListen)
 	}
 	var ps *http.Server
 	if o.peerListen != "" {
@@ -289,7 +301,11 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	srv.Stop()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	_ = ln.Close()
 	_ = hs.Shutdown(sctx)
+	if hsTLS != nil {
+		_ = hsTLS.Shutdown(sctx)
+	}
 	if ls != nil {
 		_ = ls.Shutdown(sctx)
 	}
@@ -297,6 +313,30 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 		_ = ps.Shutdown(sctx)
 	}
 	return 0
+}
+
+func loopbackAddr(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
+// networkTLS loads the certificate for HTTPS network access.
+func networkTLS(srv *web.Server) (*web.LANConfig, *tls.Config, error) {
+	tc, info, err := web.LANTLS(filepath.Join(srv.Paths["config"], "web"), os.Getenv("AGENT_TRACKER_TLS_CERT"), os.Getenv("AGENT_TRACKER_TLS_KEY"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("network access: %w", err)
+	}
+	return info, tc, nil
+}
+
+func logNetwork(a *app.App, srv *web.Server, addr string) {
+	_, port, _ := net.SplitHostPort(addr)
+	host, _ := os.Hostname()
+	a.Log.Info("network access (HTTPS, password sign-in)", "url", "https://"+host+":"+port+"/", "cert_sha256", srv.LAN.Fingerprint, "cert", srv.LAN.CertPath,
+		"password_set", a.Store.Setting("web.password") != "")
+	if a.Store.Setting("web.password") == "" {
+		a.Log.Warn("network sign-in is disabled until a password is set: run `agent-tracker web-password` or use Settings on http://127.0.0.1:" + port)
+	}
 }
 
 // seed creates the initial Synap workspace (configurable defaults) and,
