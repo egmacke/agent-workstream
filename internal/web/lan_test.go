@@ -80,6 +80,12 @@ func TestLANListener(t *testing.T) {
 	if r := do("POST", "/api/oauth/notion/start", base, `{}`, api); r.StatusCode != 401 {
 		t.Fatalf("starting a sign-in needs a session: %d", r.StatusCode)
 	}
+	if r := do("GET", "/oauth/shortcut/callback?state=forged&code=c", "", "", nil); r.StatusCode != 400 {
+		t.Fatalf("shortcut callback without cookie: %d", r.StatusCode)
+	}
+	if r := do("POST", "/api/oauth/shortcut/start", base, `{}`, api); r.StatusCode != 401 {
+		t.Fatalf("starting a Shortcut sign-in needs a session: %d", r.StatusCode)
+	}
 	// No password set yet: sign-in is impossible.
 	if r := do("POST", "/login", base, "password=whatever", form); r.StatusCode != 200 {
 		t.Fatalf("login without password configured: %d", r.StatusCode)

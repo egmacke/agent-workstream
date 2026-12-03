@@ -94,7 +94,7 @@ You do all setup in **Settings** (the `⚙` button, or press `,`). You do not ne
    | GitHub | Fine-grained token for just this workspace's repositories: *Pull requests*, *Contents*, *Metadata*, *Actions*, *Checks*, *Commit statuses* (read). Or keep "use `gh auth token`" on. | *Pull requests* (write) to comment, review, request reviewers and mark ready; *Actions* (write) to re-run failed jobs; *Contents* (write) to merge |
    | Notion | Internal integration with *Read content*, shared with only the project databases you configure | *Update content* (set status) and *Insert comments* |
 
-   GitHub and Notion can also be connected with **OAuth** instead of a pasted token; see [Signing in with OAuth](#signing-in-with-oauth). Shortcut offers only API tokens.
+   Shortcut, GitHub and Notion can also be connected with **OAuth** instead of a pasted token; see [Signing in with OAuth](#signing-in-with-oauth).
 3. **Notion data sources.** Add one line per data source and map the properties explicitly: title, status, owner, priority, Shortcut epic, date, and the status values that mean active and next. The app queries only these data sources and never crawls the workspace. A Shortcut epic URL or number in the mapped epic property links that Notion page to the epic, so the two appear together.
 4. **Workstreams.** Each workstream filters a workspace by epic ids, labels, repositories, worktree paths or explicit items. Records linked to those (PRs, stories, projects) follow.
 5. **Claude.** You can install lifecycle hooks here (optional, see below) and view the capability matrix.
@@ -399,7 +399,7 @@ Demo workspaces apply changes to their in-memory fixtures only.
 
 ### Signing in with OAuth
 
-OAuth uses an app that **you** register, so no third party holds a client secret for your data. Its tokens go into the same sealed store as pasted tokens, are never sent to the browser, and are renewed automatically shortly before they expire. If a provider refuses a token, the dashboard renews it once and retries. If renewal is impossible (the grant was revoked, or not used for months), the sync error says to sign in again.
+For GitHub and Notion, OAuth uses an app that **you** register, so no third party holds a client secret for your data. For Shortcut the dashboard registers itself as a public client (no secret exists). Its tokens go into the same sealed store as pasted tokens, are never sent to the browser, and are renewed automatically shortly before they expire. If a provider refuses a token, the dashboard renews it once and retries. If renewal is impossible (the grant was revoked, or not used for months), the sync error says to sign in again.
 
 **GitHub (device flow).** Nothing on GitHub needs to reach this machine, so this works over SSH, from the network UI, or from `agent-tracker setup`.
 
@@ -413,7 +413,15 @@ OAuth uses an app that **you** register, so no third party holds a client secret
 2. Add the redirect URI that the setup dialog shows, exactly, for example `http://127.0.0.1:7788/oauth/notion/callback` on this machine or `https://<host>:7788/oauth/notion/callback` over the network. Register each address you sign in from.
 3. In the setup dialog, open **Connect with Notion OAuth**, enter the ID and secret, and **Connect Notion**. In Notion, pick only the databases the workspace uses. The client secret is sealed in the store, because every renewal needs it.
 
-The redirect back carries no sign-in cookie (it comes from notion.com, and the cookie is `SameSite=Strict`). It is accepted only with the single-use `state` that the dashboard issued to a signed-in user less than 10 minutes before. In a terminal, `agent-tracker setup` prints the Notion address, then asks you to paste the address the browser lands on.
+**Shortcut (authorization code with PKCE).** Nothing to register by hand.
+
+1. In the setup dialog, tick **Allow the dashboard to make changes in Shortcut** first if you want changes, then **Sign in with Shortcut**.
+2. The first time, the dashboard registers itself with Shortcut's authorization server (dynamic client registration) for the address you are using, e.g. `http://127.0.0.1:7788/oauth/shortcut/callback`. It registers again if you sign in from another address.
+3. Approve access in Shortcut. The dashboard asks for `read`, plus `story-write` and `comment-write` only when changes are allowed, never `write` or `admin`. The PKCE verifier stays on the server. Tokens are sent to the REST API as `Authorization: Bearer` and renewed automatically.
+
+Shortcut documents only API tokens for its REST API; its OAuth server is the one its MCP server uses. If Shortcut's API refuses the OAuth token, the sign-in fails at the identity check with nothing stored, and an API token still works.
+
+The redirect back carries no sign-in cookie (it comes from notion.com or shortcut.com, and the cookie is `SameSite=Strict`). It is accepted only with the single-use `state` that the dashboard issued to a signed-in user less than 10 minutes before. In a terminal, `agent-tracker setup` prints the Notion address, then asks you to paste the address the browser lands on.
 
 ### Credential storage
 

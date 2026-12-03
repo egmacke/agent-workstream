@@ -253,6 +253,10 @@ type ShortcutCfg struct {
 	EpicStates   []string `json:"epic_states"`            // epic states considered "upcoming"
 	IncludeTeam  bool     `json:"include_team"`           // include stories owned by others in active epics
 	AllowWrites  bool     `json:"allow_writes,omitempty"` // let the dashboard change stories (off: read-only)
+	// OAuthClientID is the public client the dashboard registered with
+	// Shortcut for OAuthRedirect (registered again if the address changes).
+	OAuthClientID string `json:"oauth_client_id,omitempty"`
+	OAuthRedirect string `json:"oauth_redirect,omitempty"`
 }
 
 type GitHubCfg struct {

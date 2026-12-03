@@ -1,6 +1,8 @@
 // Package oauth signs the dashboard in to GitHub (device flow) and Notion
-// (authorization code flow) with apps the user registers, and keeps the
-// resulting tokens fresh. Shortcut has no OAuth; it keeps API tokens.
+// (authorization code flow) with apps the user registers, to Shortcut
+// (authorization code flow with PKCE; the dashboard registers itself as a
+// public client, so the user registers nothing), and keeps the resulting
+// tokens fresh.
 //
 // Tokens are stored as a JSON bundle in the same sealed secret slot as a
 // pasted token, so the vault protects both alike.
@@ -10,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -68,10 +71,21 @@ type Client struct {
 	HTTP       *http.Client
 	GitHubBase string // https://github.com
 	NotionBase string // https://api.notion.com/v1
+	// ShortcutBase is Shortcut's authorization server (issuer), as its
+	// /.well-known/oauth-authorization-server document names it.
+	ShortcutBase string // https://api.app.shortcut.com
 }
 
 func NewClient() *Client {
-	return &Client{HTTP: &http.Client{Timeout: 20 * time.Second}, GitHubBase: "https://github.com", NotionBase: "https://api.notion.com/v1"}
+	return &Client{HTTP: &http.Client{Timeout: 20 * time.Second}, GitHubBase: "https://github.com", NotionBase: "https://api.notion.com/v1",
+		ShortcutBase: "https://api.app.shortcut.com"}
+}
+
+// Verifier returns a PKCE code verifier and its S256 challenge.
+func Verifier() (verifier, challenge string) {
+	verifier = RandomState()
+	sum := sha256.Sum256([]byte(verifier))
+	return verifier, base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // RandomState returns an unguessable value for state parameters.
@@ -342,4 +356,115 @@ func firstNonEmpty(v ...string) string {
 		}
 	}
 	return ""
+}
+
+// ---- Shortcut authorization code flow with PKCE ----
+//
+// Shortcut's authorization server supports dynamic client registration
+// (RFC 7591) for public clients: the dashboard registers itself once per
+// redirect URI and keeps the client ID (not a secret). Tokens are bearer
+// tokens with a refresh token.
+
+// ShortcutScope is what the dashboard asks for: read, plus story and
+// comment changes only when the user allows changes. Never write or admin.
+func ShortcutScope(allowWrites bool) string {
+	if allowWrites {
+		return "read story-write comment-write"
+	}
+	return "read"
+}
+
+// RegisterShortcut registers the dashboard as a public client for one
+// redirect URI and returns its client ID.
+func (c *Client) RegisterShortcut(ctx context.Context, redirectURI string) (string, error) {
+	var r struct {
+		ClientID  string `json:"client_id"`
+		Error     string `json:"error"`
+		ErrorDesc string `json:"error_description"`
+		Message   string `json:"message"`
+	}
+	body := map[string]any{
+		"client_name":                "agent-tracker",
+		"redirect_uris":              []string{redirectURI},
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": "none",
+		"scope":                      ShortcutScope(true),
+	}
+	code, err := c.post(ctx, c.ShortcutBase+"/oauth-client-registration-flow/register", nil, body, nil, &r)
+	if err != nil {
+		return "", err
+	}
+	if code >= 300 || r.ClientID == "" {
+		return "", fmt.Errorf("shortcut refused to register the dashboard: %s", firstNonEmpty(r.ErrorDesc, r.Message, r.Error, fmt.Sprintf("HTTP %d", code)))
+	}
+	return r.ClientID, nil
+}
+
+// ShortcutAuthURL is where the browser goes to grant access.
+func (c *Client) ShortcutAuthURL(clientID, redirectURI, state, challenge, scope string) string {
+	q := url.Values{"client_id": {clientID}, "response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {state},
+		"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "scope": {scope}}
+	return c.ShortcutBase + "/oauth-authorization-code-flow/code?" + q.Encode()
+}
+
+type stdTokenResp struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope"`
+	Error        string `json:"error"`
+	ErrorDesc    string `json:"error_description"`
+	Message      string `json:"message"`
+}
+
+func (c *Client) shortcutToken(ctx context.Context, f url.Values) (stdTokenResp, error) {
+	var r stdTokenResp
+	code, err := c.post(ctx, c.ShortcutBase+"/oauth-authorization-code-flow/token", f, nil, nil, &r)
+	if err != nil {
+		return r, err
+	}
+	if code >= 300 || r.AccessToken == "" {
+		msg := firstNonEmpty(r.ErrorDesc, r.Message, r.Error, fmt.Sprintf("HTTP %d", code))
+		if r.Error == "invalid_grant" || r.Error == "invalid_client" || (code == 400 || code == 401) && f.Get("grant_type") == "refresh_token" {
+			return r, fmt.Errorf("%w (%s)", ErrReauth, msg)
+		}
+		return r, fmt.Errorf("shortcut: %s", msg)
+	}
+	return r, nil
+}
+
+func (r stdTokenResp) token(provider, clientID string, now time.Time) Token {
+	t := Token{Provider: provider, ClientID: clientID, Access: r.AccessToken, Refresh: r.RefreshToken, Scope: r.Scope}
+	if r.ExpiresIn > 0 {
+		t.Expiry = now.Add(time.Duration(r.ExpiresIn) * time.Second)
+	}
+	return t
+}
+
+// ExchangeShortcut turns the callback's code into tokens.
+func (c *Client) ExchangeShortcut(ctx context.Context, clientID, code, redirectURI, verifier string) (Token, error) {
+	r, err := c.shortcutToken(ctx, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirectURI},
+		"client_id": {clientID}, "code_verifier": {verifier}})
+	if err != nil {
+		return Token{}, err
+	}
+	return r.token("shortcut", clientID, time.Now()), nil
+}
+
+// RefreshShortcut renews a Shortcut grant. A rotated refresh token
+// replaces the old one; otherwise the old one is kept.
+func (c *Client) RefreshShortcut(ctx context.Context, t Token) (Token, error) {
+	if t.Refresh == "" {
+		return t, ErrReauth
+	}
+	r, err := c.shortcutToken(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.Refresh}, "client_id": {t.ClientID}})
+	if err != nil {
+		return t, err
+	}
+	n := r.token("shortcut", t.ClientID, time.Now())
+	n.Refresh = firstNonEmpty(n.Refresh, t.Refresh)
+	n.Scope = firstNonEmpty(n.Scope, t.Scope)
+	n.Account = t.Account
+	return n, nil
 }

@@ -217,3 +217,112 @@ func TestNotionLogin(t *testing.T) {
 		t.Fatalf("declined: %v", err)
 	}
 }
+
+func TestShortcutLogin(t *testing.T) {
+	var registered, refreshed atomic.Int32
+	var verifier atomic.Value
+	a, srv := oauthApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth-client-registration-flow/register":
+			var b map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			if b["token_endpoint_auth_method"] != "none" || !strings.Contains(b["scope"].(string), "story-write") || strings.Contains(b["scope"].(string), "admin") {
+				w.WriteHeader(400)
+				return
+			}
+			registered.Add(1)
+			_, _ = w.Write([]byte(`{"client_id":"sc-client-1"}`))
+		case "/oauth-authorization-code-flow/token":
+			_ = r.ParseForm()
+			switch r.Form.Get("grant_type") {
+			case "authorization_code":
+				v := r.Form.Get("code_verifier")
+				if r.Form.Get("code") != "c1" || r.Form.Get("client_id") != "sc-client-1" || v == "" || r.Form.Get("redirect_uri") != "http://127.0.0.1:7788/oauth/shortcut/callback" {
+					w.WriteHeader(400)
+					_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+					return
+				}
+				verifier.Store(v)
+				_, _ = w.Write([]byte(`{"access_token":"sca_1","refresh_token":"scr_1","expires_in":60,"scope":"read"}`))
+			case "refresh_token":
+				if r.Form.Get("refresh_token") != "scr_1" {
+					w.WriteHeader(400)
+					_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+					return
+				}
+				refreshed.Add(1)
+				_, _ = w.Write([]byte(`{"access_token":"sca_2","expires_in":3600}`))
+			}
+		case "/api/v3/member":
+			if a := r.Header.Get("Authorization"); a != "Bearer sca_1" && a != "Bearer sca_2" || r.Header.Get("Shortcut-Token") != "" {
+				w.WriteHeader(401)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"u1","mention_name":"me","name":"Me"}`))
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	a.OAuth.ShortcutBase = srv.URL
+	a.real["shortcut"] = connectors.NewShortcut(connectors.NewHTTP(), srv.URL+"/api/v3")
+	const redirect = "http://127.0.0.1:7788/oauth/shortcut/callback"
+
+	u, err := a.StartShortcutLogin(context.Background(), "real", redirect, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pu, _ := url.Parse(u)
+	q := pu.Query()
+	if pu.Path != "/oauth-authorization-code-flow/code" || q.Get("client_id") != "sc-client-1" || q.Get("scope") != "read" ||
+		q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 40 || q.Get("redirect_uri") != redirect {
+		t.Fatalf("auth url: %s", u)
+	}
+	if _, err := a.FinishNotionLogin(context.Background(), q.Get("state"), "c1", ""); err == nil {
+		t.Fatal("a Shortcut state must not finish a Notion sign-in")
+	}
+	// The failed Notion attempt must not have consumed it.
+	ws, err := a.FinishShortcutLogin(context.Background(), q.Get("state"), "c1", "")
+	if err != nil || ws != "real" {
+		t.Fatalf("finish: %v %q", err, ws)
+	}
+	if v, _ := verifier.Load().(string); v == "" || v == q.Get("code_challenge") {
+		t.Fatal("the verifier, not the challenge, goes to the token endpoint")
+	}
+	tok, ok := oauth.Parse(a.Store.Secret("real", "shortcut"))
+	if !ok || tok.Access != "sca_1" || tok.Account != "Me" {
+		t.Fatalf("stored: %+v", tok)
+	}
+	w, _ := a.Store.Workspace("real")
+	if !w.Shortcut.Enabled || w.Shortcut.AllowWrites || w.Shortcut.OAuthClientID != "sc-client-1" || w.Shortcut.Owner != "me" {
+		t.Fatalf("workspace: %+v", w.Shortcut)
+	}
+
+	// A second sign-in from the same address reuses the registration and
+	// asks for write scopes when changes are allowed.
+	u, _ = a.StartShortcutLogin(context.Background(), "real", redirect, true)
+	pu, _ = url.Parse(u)
+	if registered.Load() != 1 || pu.Query().Get("scope") != "read story-write comment-write" {
+		t.Fatalf("registered %d times; scope %q", registered.Load(), pu.Query().Get("scope"))
+	}
+	// A different address registers again.
+	if _, err := a.StartShortcutLogin(context.Background(), "real", "https://box:7788/oauth/shortcut/callback", false); err != nil || registered.Load() != 2 {
+		t.Fatalf("re-register: %v %d", err, registered.Load())
+	}
+
+	// The token is sent as a bearer token and refreshed before it expires;
+	// the refresh token is kept when Shortcut does not rotate it.
+	ws0, _ := a.Store.Workspace("real")
+	got, err := a.credential(context.Background(), ws0, "shortcut", false)
+	if err != nil || got != "Bearer sca_2" || refreshed.Load() != 1 {
+		t.Fatalf("credential: %q %v (refreshed %d)", got, err, refreshed.Load())
+	}
+	if n, _ := oauth.Parse(a.Store.Secret("real", "shortcut")); n.Refresh != "scr_1" || n.Account != "Me" {
+		t.Fatalf("after refresh: %+v", n)
+	}
+	// Declined in Shortcut.
+	u, _ = a.StartShortcutLogin(context.Background(), "real", redirect, false)
+	pu, _ = url.Parse(u)
+	if _, err := a.FinishShortcutLogin(context.Background(), pu.Query().Get("state"), "", "access_denied"); err == nil || !strings.Contains(err.Error(), "not granted") {
+		t.Fatalf("declined: %v", err)
+	}
+}

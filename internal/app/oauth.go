@@ -16,7 +16,9 @@ import (
 // Signing in with OAuth. GitHub uses the device flow (the user enters a
 // short code on github.com; nothing has to reach this machine), Notion the
 // authorization code flow (Notion redirects the browser back to the
-// dashboard). Shortcut has no OAuth and keeps API tokens.
+// dashboard), and Shortcut the authorization code flow with PKCE as a
+// public client the dashboard registers itself. API tokens still work for
+// all three.
 //
 // The grant is stored as a JSON bundle in the provider's sealed secret
 // slot. Access tokens are refreshed shortly before they expire, and once
@@ -31,7 +33,7 @@ type oauthState struct {
 	mu      sync.Mutex
 	refresh map[string]*sync.Mutex // ws/source: one refresh at a time
 	github  map[string]*DeviceLogin
-	notion  map[string]notionPending // state -> pending sign-in
+	pending map[string]codePending // state -> pending Notion or Shortcut sign-in
 }
 
 // DeviceLogin is the state of a GitHub device-flow sign-in.
@@ -45,16 +47,16 @@ type DeviceLogin struct {
 	cancel    context.CancelFunc
 }
 
-type notionPending struct {
-	ws, clientID, redirect string
-	allowWrites            bool
-	expires                time.Time
+type codePending struct {
+	provider, ws, clientID, redirect, verifier string
+	allowWrites                                bool
+	expires                                    time.Time
 }
 
 func (a *App) oauthInit() {
 	a.oauth.refresh = map[string]*sync.Mutex{}
 	a.oauth.github = map[string]*DeviceLogin{}
-	a.oauth.notion = map[string]notionPending{}
+	a.oauth.pending = map[string]codePending{}
 }
 
 // credential returns the token to send to a provider, refreshing an OAuth
@@ -79,8 +81,9 @@ func (a *App) credential(ctx context.Context, ws core.Workspace, source string, 
 	if !ok {
 		return stored, nil
 	}
+	send := func(tok string) string { return bearer(source, tok) }
 	if !force && !t.NeedsRefresh(time.Now()) {
-		return t.Access, nil
+		return send(t.Access), nil
 	}
 	key := ws.ID + "/" + source
 	a.oauth.mu.Lock()
@@ -94,13 +97,13 @@ func (a *App) credential(ctx context.Context, ws core.Workspace, source string, 
 	defer m.Unlock()
 	// Another caller may have refreshed while we waited.
 	if cur, ok := oauth.Parse(a.Store.Secret(ws.ID, source)); ok && cur.Access != t.Access {
-		return cur.Access, nil
+		return send(cur.Access), nil
 	}
 	if t.Refresh == "" {
 		if force {
 			return "", fmt.Errorf("%s: %w", source, oauth.ErrReauth)
 		}
-		return t.Access, nil
+		return send(t.Access), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -110,8 +113,10 @@ func (a *App) credential(ctx context.Context, ws core.Workspace, source string, 
 		n, err = a.OAuth.RefreshGitHub(ctx, t)
 	case "notion":
 		n, err = a.OAuth.RefreshNotion(ctx, t, a.Store.Secret(ws.ID, NotionSecretKey))
+	case "shortcut":
+		n, err = a.OAuth.RefreshShortcut(ctx, t)
 	default:
-		return t.Access, nil
+		return send(t.Access), nil
 	}
 	if err != nil {
 		if errors.Is(err, oauth.ErrReauth) {
@@ -123,13 +128,23 @@ func (a *App) credential(ctx context.Context, ws core.Workspace, source string, 
 		if force || time.Now().After(t.Expiry) {
 			return "", fmt.Errorf("renewing the %s sign-in: %w", source, err)
 		}
-		return t.Access, nil
+		return send(t.Access), nil
 	}
 	if err := a.Store.SetSecret(ws.ID, source, n.Encode()); err != nil {
 		return "", fmt.Errorf("storing the renewed %s token: %w", source, err)
 	}
 	a.Log.Info("token refreshed", "workspace", ws.ID, "source", source, "expires", n.Expiry.Format(time.RFC3339))
-	return n.Access, nil
+	return send(n.Access), nil
+}
+
+// bearer marks a Shortcut OAuth access token so the connector sends it
+// as "Authorization: Bearer" instead of the API-token header. Other
+// providers take OAuth tokens where they take personal tokens.
+func bearer(source, tok string) string {
+	if source == "shortcut" {
+		return "Bearer " + tok
+	}
+	return tok
 }
 
 // isOAuth reports whether the stored credential is an OAuth grant.
@@ -223,7 +238,7 @@ func (a *App) storeGrant(ctx context.Context, wsID, src string, t oauth.Token, a
 		return connectors.WhoAmI{}, err
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	who, err := w.Whoami(cctx, t.Access)
+	who, err := w.Whoami(cctx, bearer(src, t.Access))
 	cancel()
 	if err != nil {
 		return who, fmt.Errorf("checking the new %s sign-in: %s", src, redact(err.Error(), t.Access))
@@ -379,32 +394,53 @@ func (a *App) StartNotionLogin(wsID, clientID, secret, redirectURI string, allow
 			return "", err
 		}
 	}
+	state, err := a.addPending(codePending{provider: "notion", ws: ws.ID, clientID: clientID, redirect: redirectURI, allowWrites: allowWrites})
+	if err != nil {
+		return "", err
+	}
+	return a.OAuth.NotionAuthURL(clientID, redirectURI, state), nil
+}
+
+// addPending records a sign-in awaiting its redirect and returns its
+// single-use state.
+func (a *App) addPending(p codePending) (string, error) {
 	state := oauth.RandomState()
 	a.oauth.mu.Lock()
+	defer a.oauth.mu.Unlock()
 	now := time.Now()
-	for k, p := range a.oauth.notion {
-		if now.After(p.expires) {
-			delete(a.oauth.notion, k)
+	for k, x := range a.oauth.pending {
+		if now.After(x.expires) {
+			delete(a.oauth.pending, k)
 		}
 	}
-	if len(a.oauth.notion) >= 20 {
-		a.oauth.mu.Unlock()
+	if len(a.oauth.pending) >= 20 {
 		return "", errors.New("too many sign-ins in progress; try again in a few minutes")
 	}
-	a.oauth.notion[state] = notionPending{ws: ws.ID, clientID: clientID, redirect: redirectURI, allowWrites: allowWrites, expires: now.Add(10 * time.Minute)}
+	p.expires = now.Add(10 * time.Minute)
+	a.oauth.pending[state] = p
+	return state, nil
+}
+
+// takePending consumes a state issued for provider.
+func (a *App) takePending(provider, state string) (codePending, error) {
+	a.oauth.mu.Lock()
+	p, ok := a.oauth.pending[state]
+	if ok && p.provider == provider {
+		delete(a.oauth.pending, state)
+	}
 	a.oauth.mu.Unlock()
-	return a.OAuth.NotionAuthURL(clientID, redirectURI, state), nil
+	if !ok || state == "" || p.provider != provider || time.Now().After(p.expires) {
+		return codePending{}, errors.New("this sign-in link is unknown or expired; start again from the dashboard")
+	}
+	return p, nil
 }
 
 // FinishNotionLogin handles Notion's redirect back. The state is single
 // use and names the workspace; it is the only authority for the request.
 func (a *App) FinishNotionLogin(ctx context.Context, state, code, providerErr string) (string, error) {
-	a.oauth.mu.Lock()
-	p, ok := a.oauth.notion[state]
-	delete(a.oauth.notion, state)
-	a.oauth.mu.Unlock()
-	if !ok || state == "" || time.Now().After(p.expires) {
-		return "", errors.New("this sign-in link is unknown or expired; start again from the dashboard")
+	p, err := a.takePending("notion", state)
+	if err != nil {
+		return "", err
 	}
 	if providerErr != "" {
 		if providerErr == "access_denied" {
@@ -425,4 +461,87 @@ func (a *App) FinishNotionLogin(ctx context.Context, state, code, providerErr st
 		return p.ws, err
 	}
 	return p.ws, nil
+}
+
+// ---- Shortcut authorization code flow with PKCE ----
+
+// StartShortcutLogin returns the Shortcut URL to send the browser to. The
+// dashboard registers itself with Shortcut as a public client the first
+// time (and again if the address it is reached at changes); there is no
+// client secret. redirectURI is this dashboard's callback address.
+func (a *App) StartShortcutLogin(ctx context.Context, wsID, redirectURI string, allowWrites bool) (string, error) {
+	ws, ok := a.Store.Workspace(wsID)
+	if !ok {
+		return "", errors.New("unknown workspace")
+	}
+	if ws.Demo {
+		return "", errors.New("demo workspaces use fixtures and take no credentials")
+	}
+	clientID := ws.Shortcut.OAuthClientID
+	if clientID == "" || ws.Shortcut.OAuthRedirect != redirectURI {
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		id, err := a.OAuth.RegisterShortcut(cctx, redirectURI)
+		cancel()
+		if err != nil {
+			return "", err
+		}
+		if !validClientID(id) {
+			return "", errors.New("shortcut returned an unexpected client ID")
+		}
+		clientID = id
+		ws.Shortcut.OAuthClientID, ws.Shortcut.OAuthRedirect = id, redirectURI
+		if err := a.Store.SaveWorkspace(ws); err != nil {
+			return "", err
+		}
+		a.Store.Audit("oauth.register", ws.ID+"/shortcut client "+id+" for "+redirectURI)
+	}
+	verifier, challenge := oauth.Verifier()
+	state, err := a.addPending(codePending{provider: "shortcut", ws: ws.ID, clientID: clientID, redirect: redirectURI, verifier: verifier, allowWrites: allowWrites})
+	if err != nil {
+		return "", err
+	}
+	return a.OAuth.ShortcutAuthURL(clientID, redirectURI, state, challenge, oauth.ShortcutScope(allowWrites)), nil
+}
+
+// FinishShortcutLogin handles Shortcut's redirect back. As for Notion,
+// the single-use state is the only authority for the request; the PKCE
+// verifier never leaves the server.
+func (a *App) FinishShortcutLogin(ctx context.Context, state, code, providerErr string) (string, error) {
+	p, err := a.takePending("shortcut", state)
+	if err != nil {
+		return "", err
+	}
+	if providerErr != "" {
+		switch providerErr {
+		case "access_denied":
+			return p.ws, errors.New("access was not granted in Shortcut")
+		case "invalid_client", "unauthorized_client":
+			a.forgetShortcutClient(p.ws)
+			return p.ws, errors.New("Shortcut no longer knows this dashboard; start again to register it anew")
+		}
+		return p.ws, errors.New("Shortcut returned an error: " + Truncate(providerErr, 80))
+	}
+	if code == "" {
+		return p.ws, errors.New("Shortcut did not return a code")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	t, err := a.OAuth.ExchangeShortcut(cctx, p.clientID, code, p.redirect, p.verifier)
+	cancel()
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid_client") {
+			a.forgetShortcutClient(p.ws)
+		}
+		return p.ws, err
+	}
+	if _, err := a.storeGrant(ctx, p.ws, "shortcut", t, p.allowWrites); err != nil {
+		return p.ws, err
+	}
+	return p.ws, nil
+}
+
+func (a *App) forgetShortcutClient(wsID string) {
+	if ws, ok := a.Store.Workspace(wsID); ok {
+		ws.Shortcut.OAuthClientID, ws.Shortcut.OAuthRedirect = "", ""
+		_ = a.Store.SaveWorkspace(ws)
+	}
 }

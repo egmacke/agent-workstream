@@ -38,15 +38,18 @@ func (s *Server) githubLoginStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, dl)
 }
 
-// notionRedirect is the callback address for the origin the browser uses;
-// it must be registered with the Notion integration.
-func notionRedirect(r *http.Request) string {
+// callbackURL is a provider's callback address for the origin the
+// browser uses. Notion's must be registered with the integration; the
+// dashboard registers Shortcut's itself.
+func callbackURL(r *http.Request, provider string) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host + "/oauth/notion/callback"
+	return scheme + "://" + r.Host + "/oauth/" + provider + "/callback"
 }
+
+func notionRedirect(r *http.Request) string { return callbackURL(r, "notion") }
 
 // GET /api/oauth/notion/redirect-uri
 func (s *Server) notionRedirectURI(w http.ResponseWriter, r *http.Request) {
@@ -76,9 +79,9 @@ func (s *Server) notionLoginStart(w http.ResponseWriter, r *http.Request) {
 
 var callbackPage = template.Must(template.New("cb").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={{.Next}}">
-<title>agent-tracker: Notion</title><link rel="stylesheet" href="/static/app.css"></head>
+<title>agent-tracker: {{.Provider}}</title><link rel="stylesheet" href="/static/app.css"></head>
 <body class="login"><main class="login-box"><h1>agent-tracker</h1>
-{{if .Error}}<p class="err" role="alert">{{.Error}}</p>{{else}}<p>Notion is connected.</p>{{end}}
+{{if .Error}}<p class="err" role="alert">{{.Error}}</p>{{else}}<p>{{.Provider}} is connected.</p>{{end}}
 <p><a href="{{.Next}}">Back to the dashboard</a></p></main></body></html>`))
 
 // GET /oauth/notion/callback?code=&state=  Notion's redirect back. On the
@@ -90,10 +93,41 @@ var callbackPage = template.Must(template.New("cb").Parse(`<!DOCTYPE html>
 func (s *Server) notionCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	_, err := s.App.FinishNotionLogin(r.Context(), q.Get("state"), q.Get("code"), q.Get("error"))
-	next := url.Values{"oauth": {"notion"}}
-	data := struct{ Next, Error string }{}
+	finishCallback(s, w, "notion", "Notion", err)
+}
+
+// POST /api/oauth/shortcut/start {workspace, allow_writes}
+func (s *Server) shortcutLoginStart(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Workspace   string `json:"workspace"`
+		AllowWrites bool   `json:"allow_writes"`
+	}
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	redirect := callbackURL(r, "shortcut")
+	u, err := s.App.StartShortcutLogin(r.Context(), b.Workspace, redirect, b.AllowWrites)
 	if err != nil {
-		s.App.Log.Warn("notion sign-in failed", "err", err)
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"url": u, "redirect_uri": redirect})
+}
+
+// GET /oauth/shortcut/callback?code=&state=  Shortcut's redirect back;
+// authorised by its single-use state like notionCallback.
+func (s *Server) shortcutCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	_, err := s.App.FinishShortcutLogin(r.Context(), q.Get("state"), q.Get("code"), q.Get("error"))
+	finishCallback(s, w, "shortcut", "Shortcut", err)
+}
+
+func finishCallback(s *Server, w http.ResponseWriter, provider, name string, err error) {
+	next := url.Values{"oauth": {provider}}
+	data := struct{ Next, Error, Provider string }{Provider: name}
+	if err != nil {
+		s.App.Log.Warn(provider+" sign-in failed", "err", err)
 		data.Error = err.Error()
 		next.Set("error", err.Error())
 	} else {

@@ -380,7 +380,7 @@ async function openSetup(wsID = '') {
   if (!real.length) { toast('Add a workspace first (demo workspaces need no credentials)'); openSettings('workspaces'); return; }
   const w = real.find((x) => x.id === wsID) || real[0];
   const prov = [
-    ['shortcut', 'Shortcut', 'API token from Shortcut → Settings → API Tokens. (Shortcut offers no OAuth sign-in.)', w.shortcut?.enabled],
+    ['shortcut', 'Shortcut', 'Or an API token from Shortcut → Settings → API Tokens.', w.shortcut?.enabled],
     ['github', 'GitHub', 'Fine-grained token limited to this workspace\'s repositories. Read: Pull requests, Contents, Metadata, Actions. For changes, also write access to Pull requests and Actions, and to Contents to merge.' + (w.github?.use_gh ? ' Leave empty to keep using the GitHub CLI token.' : ''), w.github?.enabled],
     ['notion', 'Notion', 'Internal integration secret. Capabilities: Read content; for changes also Update content and Insert comments.', w.notion?.enabled],
   ];
@@ -419,9 +419,14 @@ function credLabel(w, k) {
 }
 
 // OAuth sign-in, where the provider offers it. GitHub: device flow (enter a
-// code on github.com). Notion: the browser goes to Notion and comes back to
-// /oauth/notion/callback. Tokens stay on the server.
+// code on github.com). Notion and Shortcut: the browser goes to the provider
+// and comes back to /oauth/<provider>/callback. Tokens stay on the server.
 function oauthBlock(w, k) {
+  if (k === 'shortcut') {
+    return `<details class="oauth" open><summary>Sign in with Shortcut (recommended)</summary>
+      <p class="faint">Nothing to register: the dashboard registers itself with Shortcut, then you approve access there. It asks to read, and to change stories and comments only if you allow changes below. Tokens renew automatically.</p>
+      <button class="btn" type="button" id="su-sc-go">Sign in with Shortcut</button></details>`;
+  }
   if (k === 'github') {
     const g = w.github || {};
     return `<details class="oauth" ${g.oauth_client_id ? 'open' : ''}><summary>Sign in with GitHub (recommended)</summary>
@@ -460,6 +465,14 @@ function wireOAuth(w) {
     } catch (e) { out.innerHTML = `<span class="st bad">not signed in</span> ${esc(e.message)}`; }
     gh.disabled = false;
   };
+  const sc = $('#su-sc-go');
+  if (sc) sc.onclick = async () => {
+    sc.disabled = true;
+    try {
+      const r = await api('/api/oauth/shortcut/start', { workspace: w.id, allow_writes: $('#su-shortcut-w').checked });
+      location.assign(r.url);
+    } catch (e) { toast(e.message, true); sc.disabled = false; }
+  };
   const nt = $('#su-nt-go');
   if (nt) nt.onclick = async () => {
     nt.disabled = true;
@@ -471,12 +484,13 @@ function wireOAuth(w) {
   };
 }
 
-// Back from Notion's sign-in page.
+// Back from Notion's or Shortcut's sign-in page.
 function oauthReturn() {
   const q = new URLSearchParams(location.search);
   if (!q.get('oauth')) return;
-  if (q.get('ok')) toast('Notion connected');
-  else toast('Notion not connected: ' + (q.get('error') || 'unknown error'), true);
+  const name = { notion: 'Notion', shortcut: 'Shortcut' }[q.get('oauth')] || 'Provider';
+  if (q.get('ok')) toast(name + ' connected');
+  else toast(name + ' not connected: ' + (q.get('error') || 'unknown error'), true);
   history.replaceState(null, '', location.pathname + location.hash);
 }
 
