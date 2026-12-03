@@ -167,6 +167,7 @@ What the app can see and do depends on the session type. The matrix below was ve
 | Desktop / IDE-started | If the local CLI process is listed; hooks if enrolled | As interactive | Hooks | No | The app |
 | Cloud / web (`claude.ai/code`) | **No**: there is no documented list API | No | No | No | Open claude.ai/code |
 | Remote hosts over SSH (`agent-tracker node`) | `claude agents --json` on the host; hooks relayed by the node (opt-in) | As local | As local, plus SDK history from the host | As local: **full control of sessions the dashboard starts or resumes there**; terminal sessions are not controlled | `ssh -t <host> claude attach <id>`, or Remote Control |
+| Other agent-tracker instances (peers) | Everything the peer discovers (its local and SSH hosts) | The peer's; stale when the peer is unreachable | The peer's, including transcripts it holds | What the peer can control, **if it granted this dashboard control** | The peer's |
 | Other machines (hooks only) | Only explicitly enrolled hosts that send hooks (see below) | Hooks | Hooks | No | Remote Control URL |
 | Claude Managed Agents | Not configured; shown as a separate, disabled capability | — | — | — | — |
 
@@ -274,6 +275,59 @@ The systemd service has no ssh-agent. Use a key without a passphrase that is res
 - Resuming a live terminal session was refused with 409.
 - After *End*, the session moved to history.
 
+### Other agent-tracker instances (peers)
+
+A second agent-tracker, running as its own service on another machine, can be mirrored into this dashboard. It can also be controlled from here, if it allows that. The other instance keeps its own sessions and applies its own approved roots, permission-mode limits, and duplicate and expiry checks. This dashboard mirrors the state and forwards your actions. Mirrored ids are prefixed `peer:<id>:`.
+
+- **Encryption and identity.** Peers use mutual TLS 1.3. Each instance has a self-signed ECDSA P-256 certificate in `~/.config/agent-tracker/peer/` (private key mode 0600). Each side pins the other's SHA-256 fingerprint, so no certificate authority is trusted. The peer listener rejects:
+  - plain HTTP
+  - TLS 1.2
+  - a client without a certificate
+  - a certificate that is not allowed
+- **Opt-in on both sides.** The other instance must allow this dashboard's fingerprint, and this dashboard must pin the other's. Allowed instances are read-only unless you also grant *control*. Control lets them start or resume sessions in that instance's environments, send messages, interrupt and answer prompts. Grants are checked again on every request, so revoking one takes effect at once.
+- **No chains or loops.** An instance never re-exports sessions it mirrors from its own peers. It also refuses to relay control through more than one hop.
+- **Freshness.** While a tab is open here, the dashboard follows the peer's change stream. Otherwise it polls every 60 s. When the peer becomes unreachable, its sessions show *stale* and cannot be controlled. Reconnection backs off from 5 s to 5 min. Session detail and transcripts are read from the peer when you open them.
+- **Idle cost** measured here with one peer configured: about 0.07% CPU on each side.
+
+**Pair two instances:**
+
+1. On the machine to be mirrored (the "box"), turn on the peer listener. Add `AGENT_TRACKER_PEER_LISTEN=0.0.0.0:7790` to `~/.config/agent-tracker/env`, or use an address on a VPN such as Tailscale. Then restart the service.
+2. Print each instance's fingerprint by running `agent-tracker peer id` on both machines. Compare them over a channel you trust.
+3. On the box, allow this dashboard. Use Settings → Remote → *Allowed to connect here*, or run:
+
+   ```bash
+   agent-tracker peer allow <laptop fingerprint> --name laptop [--control]
+   ```
+4. On this dashboard, add the box. Use Settings → Remote → *Mirrored here*, or run:
+
+   ```bash
+   agent-tracker peer add box box.example:7790 <box fingerprint> --name "Build box"
+   ```
+
+   Then click *Test connection*.
+
+Only the peer port needs to be reachable. The dashboard UI stays on loopback on both machines. If the box is behind NAT, reach its peer port over a VPN or an SSH tunnel (`ssh -L 7790:127.0.0.1:7790 box` and add the peer as `127.0.0.1:7790`). The pinned fingerprint still authenticates the instance at the other end.
+
+**SSH host or peer?**
+- Use an **SSH environment** when you can SSH to the machine and it does not need its own dashboard.
+- Use a **peer** when the machine runs agent-tracker anyway, with its own hooks, history and approvals, or when SSH access is not available.
+
+They combine: a peer's SSH hosts appear here through the peer.
+
+**Verified here** with two instances on one machine, paired with the CLI as above:
+- The peer listener refused plain HTTP, TLS 1.2, a client without a certificate and an unknown certificate. It answered the allowed one.
+- This dashboard mirrored the peer's local and demo sessions, with liveness and pending prompts.
+- A prompt was allowed through the peer, and the duplicate was refused with 409.
+- A session was started on the peer's environment, and its question was answered.
+- When the peer was stopped, its sessions went stale within 2 s. They recovered within 5 s of the restart.
+- `TestPeersMutualTLS` covers these cases without a network:
+  - wrong pin
+  - unknown client
+  - read-only versus control
+  - start outside roots
+  - revocation
+  - removal
+
 ### Clearing cached session content
 
 Settings → Claude → *Clear cached session content* deletes these:
@@ -292,6 +346,7 @@ Transcripts are kept only for sessions the dashboard hosts, at most 400 entries 
 - **Tokens** live in the SQLite file (mode 0600) and are never returned to the browser. Diagnostics redact them, and errors containing a token are scrubbed.
 - **Agent operations** apply only to sessions the dashboard registered and roots you approved. There is no general-purpose shell or command endpoint.
 - **Remote hosts** are reached only over SSH, which encrypts and authenticates the traffic. Host keys are checked and forwarding is disabled. The remote node runs a fixed set of operations, and the host can restrict it further with a forced command and `--roots`. SSH targets entered in the browser are validated against a strict character set, so they cannot inject ssh options or shell syntax.
+- **Peers** use mutual TLS 1.3 with both certificates pinned. The peer listener is off by default. It is the only thing that may bind a non-loopback address, and it serves only the peer API to allowed fingerprints. Peers are read-only unless granted control, and the owning instance re-checks every action.
 - **Audit log.** Session starts, decisions, link changes, hook installs and secret updates are recorded in the database `audit` table. Entries are kept for 30 days.
 
 ## Performance

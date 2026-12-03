@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/egmacke/agent-tracker/internal/claude"
 	"github.com/egmacke/agent-tracker/internal/core"
 	"github.com/egmacke/agent-tracker/internal/store"
 )
@@ -129,6 +130,12 @@ type SessionDetail struct {
 
 func (a *App) SessionDetail(id string, after int64) (*SessionDetail, error) {
 	id = a.Claude.Resolve(id)
+	if claude.IsPeerID(id) {
+		// Live detail from the peer that owns the session; fall back to the mirror.
+		if s, reqs, tx, err := a.Claude.PeerSession(id, after); err == nil {
+			return a.peerDetail(s, reqs, tx)
+		}
+	}
 	s, ok := a.Store.Session(id)
 	if !ok {
 		return nil, errors.New("not found")
@@ -152,6 +159,30 @@ func (a *App) SessionDetail(id string, after int64) (*SessionDetail, error) {
 	}
 	if det.Transcript == nil {
 		det.Transcript = []store.TranscriptEntry{}
+	}
+	return det, nil
+}
+
+func (a *App) peerDetail(s core.Session, reqs []core.Request, tx []store.TranscriptEntry) (*SessionDetail, error) {
+	d, err := a.load(AllWorkspaces, "")
+	if err != nil {
+		return nil, err
+	}
+	pending := 0
+	for _, r := range reqs {
+		if r.State == "pending" {
+			pending++
+		}
+	}
+	linked, suggested := d.sessionLinks(s)
+	det := &SessionDetail{Row: SessionRow{Session: s, Pending: pending, LinkedTo: linked, Suggested: suggested, EnvReach: a.envReach(s)}, Requests: reqs, Transcript: tx}
+	for _, c := range d.sessions {
+		if c.ParentID == s.ID {
+			det.Row.Children = append(det.Row.Children, SessionRow{Session: c})
+		}
+	}
+	if det.Requests == nil {
+		det.Requests = []core.Request{}
 	}
 	return det, nil
 }

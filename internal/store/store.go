@@ -105,6 +105,41 @@ func (s *Store) SetSetting(key, value string) error {
 	return err
 }
 
+// Peers returns the outbound peer list.
+func (s *Store) Peers() []core.Peer {
+	var out []core.Peer
+	_ = json.Unmarshal([]byte(s.Setting("peers")), &out)
+	return out
+}
+
+func (s *Store) SavePeers(p []core.Peer) error {
+	b, _ := json.Marshal(p)
+	s.Bump()
+	return s.SetSetting("peers", string(b))
+}
+
+// PeerGrants returns the instances allowed to connect to this one.
+func (s *Store) PeerGrants() []core.PeerGrant {
+	var out []core.PeerGrant
+	_ = json.Unmarshal([]byte(s.Setting("peer_grants")), &out)
+	return out
+}
+
+func (s *Store) SavePeerGrants(g []core.PeerGrant) error {
+	b, _ := json.Marshal(g)
+	return s.SetSetting("peer_grants", string(b))
+}
+
+// PeerGrant looks up a grant by certificate fingerprint.
+func (s *Store) PeerGrant(fp string) (core.PeerGrant, bool) {
+	for _, g := range s.PeerGrants() {
+		if g.Fingerprint == fp {
+			return g, true
+		}
+	}
+	return core.PeerGrant{}, false
+}
+
 func (s *Store) Audit(action, detail string) {
 	_, _ = s.DB.Exec(`INSERT INTO audit(ts,action,detail) VALUES(?,?,?)`, time.Now().UnixMilli(), action, detail)
 	_, _ = s.DB.Exec(`DELETE FROM audit WHERE ts < ?`, time.Now().Add(-30*24*time.Hour).UnixMilli())

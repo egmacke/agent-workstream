@@ -77,6 +77,7 @@ func New(cfg Config, st *store.Store, cm *claude.Manager, log *slog.Logger) *App
 	cm.Notify = a.Changed
 	cm.Watching = a.Hub.Watching
 	cm.Environments = a.Environments
+	cm.Peers = st.Peers
 	return a
 }
 

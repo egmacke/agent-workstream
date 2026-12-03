@@ -23,6 +23,7 @@ import (
 	"github.com/egmacke/agent-tracker/internal/app"
 	"github.com/egmacke/agent-tracker/internal/claude"
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/peer"
 	"github.com/egmacke/agent-tracker/internal/store"
 	"github.com/egmacke/agent-tracker/internal/web"
 )
@@ -46,6 +47,8 @@ func main() {
 		os.Exit(nodeCmd(args))
 	case "remote":
 		os.Exit(remoteCmd(args))
+	case "peer":
+		os.Exit(peerCmd(args))
 	case "paths":
 		p := defaultPaths()
 		for _, k := range []string{"config", "data", "db", "bridge", "env"} {
@@ -54,7 +57,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|bench|doctor|paths|version|node|remote] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|bench|doctor|paths|version|node|remote|peer] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -116,11 +119,12 @@ func lookup(envVar, name string, fallbacks ...string) string {
 }
 
 type options struct {
-	addr  string
-	demo  bool
-	bench bool
-	db    string
-	quiet bool
+	addr       string
+	demo       bool
+	bench      bool
+	db         string
+	quiet      bool
+	peerListen string
 }
 
 func serve(args []string) int {
@@ -129,6 +133,7 @@ func serve(args []string) int {
 	fs.StringVar(&o.addr, "addr", envOr("AGENT_TRACKER_ADDR", "127.0.0.1:7788"), "listen address (loopback by default)")
 	fs.BoolVar(&o.demo, "demo", os.Getenv("AGENT_TRACKER_DEMO") == "1", "add demo workspaces with fixture data (no credentials needed)")
 	fs.StringVar(&o.db, "db", "", "database path (default: XDG data dir)")
+	fs.StringVar(&o.peerListen, "peer-listen", os.Getenv("AGENT_TRACKER_PEER_LISTEN"), "also accept other agent-tracker instances on this address (mutual TLS; only fingerprints you allow), e.g. 0.0.0.0:7790")
 	_ = fs.Parse(args)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -185,12 +190,24 @@ func build(o options) (*web.Server, *app.App, error) {
 		tok = hex.EncodeToString(b)
 		_ = st.SetSetting("hook_token", tok)
 	}
+	var ident *peer.Identity
+	var identErr string
+	if !o.bench {
+		if ident, err = peer.LoadOrCreate(filepath.Join(paths["config"], "peer")); err != nil {
+			identErr = err.Error()
+			if o.peerListen != "" {
+				return nil, nil, err
+			}
+			log.Warn("peer identity unavailable; peers disabled", "err", err)
+		}
+	}
 	cm := claude.New(claude.Config{
 		ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: paths["bridge"], Demo: demo,
-		SSHPath: lookup("AGENT_TRACKER_SSH", "ssh"), HookToken: tok,
+		SSHPath: lookup("AGENT_TRACKER_SSH", "ssh"), HookToken: tok, PeerIdentity: ident,
 	}, st, log)
 	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
-	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, Version: version, Paths: paths, Started: time.Now()}
+	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, Version: version, Paths: paths, Started: time.Now(),
+		Peer: ident, PeerError: identErr, PeerListen: o.peerListen}
 	return srv, a, nil
 }
 
@@ -210,6 +227,18 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	a.Log.Info("agent-tracker listening", "url", "http://"+o.addr, "version", version, "db", srv.Paths["db"], "bridge", srv.Paths["bridge"])
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
+	var ps *http.Server
+	if o.peerListen != "" {
+		pln, err := net.Listen("tcp", o.peerListen)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-tracker: peer listener:", err)
+			return 1
+		}
+		ps = &http.Server{Handler: srv.PeerHandler(), TLSConfig: srv.PeerTLS(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second,
+			ErrorLog: slogStd(a.Log)}
+		go func() { errc <- ps.ServeTLS(pln, "", "") }()
+		a.Log.Info("peer listener (mutual TLS)", "addr", pln.Addr().String(), "fingerprint", srv.Peer.Fingerprint, "allowed", len(a.Store.PeerGrants()))
+	}
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
@@ -218,9 +247,13 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 			return 1
 		}
 	}
+	srv.Stop()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = hs.Shutdown(sctx)
+	if ps != nil {
+		_ = ps.Shutdown(sctx)
+	}
 	return 0
 }
 

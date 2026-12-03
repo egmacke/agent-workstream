@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/peer"
 	"github.com/egmacke/agent-tracker/internal/store"
 )
 
@@ -39,6 +40,8 @@ type Config struct {
 	SSHPath      string // ssh client for remote environments
 	// HookToken seeds per-environment tokens for hooks relayed by remote nodes.
 	HookToken string
+	// PeerIdentity is this instance's TLS identity for peers (nil disables peers).
+	PeerIdentity *peer.Identity
 }
 
 // Manager owns session discovery, liveness and control.
@@ -51,10 +54,14 @@ type Manager struct {
 	Watching func() bool
 	// Environments returns enabled execution environments.
 	Environments func() []core.Environment
+	// Peers returns the configured peer instances.
+	Peers func() []core.Peer
 
 	bridge  *Bridge
 	demo    *demoDriver
-	runners map[string]*sshRunner // ssh environment id -> connection
+	runners map[string]*sshRunner  // ssh environment id -> connection
+	peers   map[string]*peerClient // peer id -> mirror
+	runCtx  context.Context
 
 	mu          sync.Mutex
 	caps        Capabilities
@@ -98,6 +105,8 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Manager {
 		lastPollOK: map[string]time.Time{}, seenAgents: map[string]time.Time{}, seenHook: map[string]time.Time{},
 		ended: map[string]bool{}, controlled: map[string]string{}, keyToSess: map[string]string{}, keyEnv: map[string]string{}, alias: map[string]string{},
 		acks: map[string]chan BridgeEvent{}, runners: map[string]*sshRunner{}, historyReq: map[string]string{},
+		peers: map[string]*peerClient{}, runCtx: context.Background(),
+		Peers: func() []core.Peer { return nil },
 	}
 	m.bridge = &Bridge{Dir: cfg.BridgeDir, NodePath: cfg.NodePath, OnEvent: func(ev BridgeEvent) { m.onBridgeEvent("", ev) }, Log: log}
 	if cfg.Demo {
@@ -226,6 +235,10 @@ func (m *Manager) matrix(c Capabilities) []Capability {
 			Control: "dashboard-started or resumed sessions: follow-up, answer, allow/deny, interrupt, resume. Terminal sessions: no (same rule as local)",
 			Handoff: "ssh -t <host> claude attach <id>, or Remote Control", Via: "system ssh client (encrypted, host key checked) running `agent-tracker node`",
 			Notes: "Opt-in per environment. Use a key restricted with a forced command for least privilege."},
+		{Type: "Other agent-tracker instances (peers)", Discovery: "everything the peer discovers (its local and SSH hosts)", Status: "the peer's, marked stale if it is unreachable",
+			Read: "the peer's, including transcripts it holds", Control: "what the peer can control, if it granted this dashboard control",
+			Handoff: "the peer's handoff", Via: "mutual TLS 1.3 with both certificates pinned (agent-tracker --peer-listen)",
+			Notes: "Opt-in on both sides: the peer allows this dashboard's fingerprint; this dashboard pins the peer's."},
 		{Type: "Other machines (hooks only)", Discovery: "only hosts that are explicitly enrolled (send hooks to this dashboard)", Status: "via hooks", Read: "hooks",
 			Control: "no", Handoff: "Remote Control URL", Via: "enrolled hooks over an SSH tunnel", Notes: "Prefer an SSH environment, which also relays hooks."},
 		{Type: "Claude Managed Agents", Discovery: "unconfigured", Status: "unconfigured", Read: "unconfigured", Control: "unconfigured", Handoff: "n/a",
@@ -246,6 +259,7 @@ func (m *Manager) Capabilities() Capabilities {
 	for _, r := range runners {
 		c.Remotes = append(c.Remotes, r.Status())
 	}
+	c.Remotes = append(c.Remotes, m.peerStatuses()...)
 	sort.Slice(c.Remotes, func(i, j int) bool { return c.Remotes[i].Env < c.Remotes[j].Env })
 	return c
 }
@@ -298,6 +312,9 @@ func (m *Manager) Overhead() Overhead {
 
 // Run polls discovery sources until ctx ends.
 func (m *Manager) Run(ctx context.Context) {
+	m.mu.Lock()
+	m.runCtx = ctx
+	m.mu.Unlock()
 	m.cleanupOrphans()
 	m.Detect(ctx)
 	if m.demo != nil {
@@ -310,6 +327,7 @@ func (m *Manager) Run(ctx context.Context) {
 			every = m.cfg.PollActive
 		}
 		if time.Now().After(next) {
+			m.reconcilePeers()
 			m.pollOnce(ctx)
 			m.expireRequests()
 			m.bridge.ReapIfIdle(m.hostedCount(), 2*time.Minute)
@@ -358,6 +376,12 @@ func (m *Manager) cleanupOrphans() {
 
 // Refresh forces a discovery poll (browser refresh control).
 func (m *Manager) Refresh(ctx context.Context) {
+	m.reconcilePeers()
+	m.mu.Lock()
+	for _, pc := range m.peers {
+		pc.poke()
+	}
+	m.mu.Unlock()
 	m.Detect(ctx)
 	m.pollOnce(ctx)
 	m.requestHistory()
@@ -604,6 +628,9 @@ func (m *Manager) RemoteHooks(ctx context.Context, envID, op string) (json.RawMe
 
 // RemoteReach describes reachability for sessions on remote environments.
 func (m *Manager) RemoteReach(s core.Session) string {
+	if IsPeerID(s.ID) {
+		return m.peerReach(s)
+	}
 	if !strings.HasPrefix(s.ID, "ssh:") {
 		return ""
 	}
@@ -875,6 +902,15 @@ func (m *Manager) liveWindow() time.Duration {
 func (m *Manager) Decorate(s *core.Session, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if pid, _, ok := splitPeerID(s.ID); ok {
+		if pc := m.peers[pid]; pc != nil {
+			pc.decorate(s)
+		} else {
+			s.Live, s.Confidence, s.Controllable = false, core.Stale, false
+			s.ControlReason = "Peer removed or disabled."
+		}
+		return
+	}
 	if _, ok := m.controlled[s.ID]; ok && m.bridgeAliveLocked(s.ID) {
 		s.Live, s.Confidence, s.Controllable = true, core.Confirmed, true
 		return
@@ -1179,6 +1215,9 @@ var (
 
 // Start launches or resumes a session from an approved root.
 func (m *Manager) Start(o StartOpts) (core.Session, error) {
+	if IsPeerID(o.Env) {
+		return m.peerStart(o)
+	}
 	var env core.Environment
 	found := false
 	for _, e := range m.Environments() {
@@ -1345,6 +1384,9 @@ func (m *Manager) Send(id, text string) error {
 		return fmt.Errorf("%w: empty message", ErrNotAllowed)
 	}
 	id = m.Resolve(id)
+	if IsPeerID(id) {
+		return m.peerControl(id, "send", text)
+	}
 	key, err := m.controlKey(id)
 	if err != nil {
 		return err
@@ -1361,6 +1403,9 @@ func (m *Manager) Send(id, text string) error {
 
 // Interrupt stops the current turn.
 func (m *Manager) Interrupt(id string) error {
+	if id = m.Resolve(id); IsPeerID(id) {
+		return m.peerControl(id, "interrupt", "")
+	}
 	key, err := m.controlKey(id)
 	if err != nil {
 		return err
@@ -1374,6 +1419,9 @@ func (m *Manager) Interrupt(id string) error {
 
 // Close ends dashboard control (the conversation is kept and can be resumed).
 func (m *Manager) Close(id string) error {
+	if id = m.Resolve(id); IsPeerID(id) {
+		return m.peerControl(id, "close", "")
+	}
 	key, err := m.controlKey(id)
 	if err != nil {
 		return err
@@ -1394,6 +1442,10 @@ type Decision struct {
 // Decide validates and forwards a decision. Duplicate and expired
 // decisions are rejected; the outcome is recorded once Claude confirms.
 func (m *Manager) Decide(reqID string, d Decision) (core.Request, error) {
+	if IsPeerID(reqID) {
+		// The peer owns the request and applies its own duplicate and expiry checks.
+		return m.peerDecide(reqID, d)
+	}
 	m.decideMu.Lock()
 	defer m.decideMu.Unlock()
 	r, ok := m.st.Request(reqID)
@@ -1492,7 +1544,7 @@ func (m *Manager) expireRequests() {
 	reqs, _ := m.st.Requests("", true, 500)
 	now := time.Now()
 	for _, r := range reqs {
-		if now.After(r.ExpiresAt) {
+		if now.After(r.ExpiresAt) && !IsPeerID(r.ID) {
 			m.expire(r, "Expired without a decision")
 		}
 	}
