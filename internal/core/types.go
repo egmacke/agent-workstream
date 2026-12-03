@@ -303,6 +303,13 @@ type SSHTarget struct {
 	HostKeyPolicy string `json:"host_key_policy,omitempty"` // strict (default: host must be in known_hosts) | accept-new
 	Command       string `json:"command,omitempty"`         // remote agent-tracker path (default ~/.local/bin/agent-tracker)
 	HookPort      int    `json:"hook_port,omitempty"`       // >0: node relays Claude hooks received on the remote's 127.0.0.1:<port>
+	// NoPersist runs the node per connection: its sessions stop when the
+	// connection drops. By default a per-user node on the host keeps them
+	// running and the dashboard re-attaches when the host is reachable again.
+	NoPersist bool `json:"no_persist,omitempty"`
+	// AutoResume resumes sessions that were working when the host restarted
+	// (at most 3 times per session a day). Off: they wait for Resume.
+	AutoResume bool `json:"auto_resume,omitempty"`
 }
 
 // Peer is another agent-tracker instance whose Claude sessions this
