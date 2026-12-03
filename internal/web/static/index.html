@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-tracker</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f6fed'/%3E%3Cpath d='M4 11l3-6 2 4 1.5-2L12 11' stroke='white' fill='none' stroke-width='1.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top" role="banner">
+  <div class="brand" aria-hidden="true">◆</div>
+  <nav class="switcher" aria-label="Workspace and workstream">
+    <div class="ws-tabs" id="ws-tabs" role="tablist" aria-label="Workspaces"></div>
+    <label class="sr" for="stream-select">Workstream</label>
+    <select id="stream-select" title="Workstream (s)"></select>
+  </nav>
+  <div class="search">
+    <label class="sr" for="search">Search tickets, projects, PRs and sessions</label>
+    <input id="search" type="search" placeholder="Search…  /" autocomplete="off" aria-controls="search-results" aria-expanded="false">
+    <div id="search-results" class="search-results" role="listbox" hidden></div>
+  </div>
+  <div class="top-actions">
+    <div id="sync-chips" class="sync-chips" aria-label="Source status"></div>
+    <button id="btn-refresh" class="icon" title="Refresh all sources (r)" aria-label="Refresh all sources">⟳</button>
+    <button id="btn-theme" class="icon" title="Toggle theme (t)" aria-label="Toggle theme">◐</button>
+    <button id="btn-settings" class="icon" title="Settings (,)" aria-label="Settings">⚙</button>
+  </div>
+</header>
+<div id="banner" class="banner" role="status" hidden></div>
+<main id="main" tabindex="-1">
+  <section class="panel attention" aria-labelledby="h-att">
+    <header><h2 id="h-att">Needs attention</h2><span class="count" id="c-att"></span></header>
+    <div id="attention" class="list"></div>
+  </section>
+  <div class="grid two">
+    <section class="panel" aria-labelledby="h-active">
+      <header><h2 id="h-active">Active tickets</h2><span class="count" id="c-active"></span></header>
+      <div id="active-tickets" class="list"></div>
+    </section>
+    <section class="panel" aria-labelledby="h-proj">
+      <header><h2 id="h-proj">Active projects</h2><span class="count" id="c-proj"></span></header>
+      <div id="active-projects" class="list"></div>
+    </section>
+  </div>
+  <div class="grid two">
+    <section class="panel" aria-labelledby="h-nt">
+      <header><h2 id="h-nt">Next tickets</h2><span class="count" id="c-nt"></span><span class="hint">Alt+↑/↓ reorder · p pin · d defer</span></header>
+      <ol id="next-tickets" class="list queue" data-queue="tickets"></ol>
+      <details class="deferred"><summary>Deferred <span id="c-ntd"></span></summary><ol id="next-tickets-deferred" class="list queue" data-queue="tickets"></ol></details>
+    </section>
+    <section class="panel" aria-labelledby="h-np">
+      <header><h2 id="h-np">Next projects</h2><span class="count" id="c-np"></span></header>
+      <ol id="next-projects" class="list queue" data-queue="projects"></ol>
+      <details class="deferred"><summary>Deferred <span id="c-npd"></span></summary><ol id="next-projects-deferred" class="list queue" data-queue="projects"></ol></details>
+    </section>
+  </div>
+  <div class="grid two">
+    <section class="panel" aria-labelledby="h-ta">
+      <header><h2 id="h-ta">Agents on tracked work</h2><span class="count" id="c-ta"></span>
+        <button class="small" id="btn-new-session">New session</button></header>
+      <div id="tracked-agents" class="list"></div>
+    </section>
+    <section class="panel" aria-labelledby="h-oa">
+      <header><h2 id="h-oa">Other agents</h2><span class="count" id="c-oa"></span>
+        <button class="small" id="btn-claude-refresh" title="Re-detect Claude and poll now">Rescan</button></header>
+      <div id="other-agents" class="list"></div>
+      <p class="coverage" id="coverage"></p>
+    </section>
+  </div>
+</main>
+<aside id="drawer" class="drawer" aria-labelledby="drawer-title" hidden>
+  <div class="drawer-head">
+    <h2 id="drawer-title" tabindex="-1"></h2>
+    <button class="icon" id="drawer-close" aria-label="Close detail (Esc)">✕</button>
+  </div>
+  <div id="drawer-body" class="drawer-body"></div>
+</aside>
+<div id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden>
+  <div class="modal-card">
+    <div class="drawer-head"><h2 id="modal-title" tabindex="-1"></h2><button class="icon" id="modal-close" aria-label="Close">✕</button></div>
+    <div id="modal-body" class="modal-body"></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

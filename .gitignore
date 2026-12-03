@@ -1,0 +1,6 @@
+/bin/
+/bridge/node_modules/
+*.db
+*.db-wal
+*.db-shm
+/.scratch-*/
