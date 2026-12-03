@@ -4,7 +4,7 @@ A single-user, local web dashboard for your work: what you are working on, what 
 
 - One Go process (about 28 MiB RSS under the benchmark fixture) serves the UI, the JSON API and server-sent events. It stores data in embedded SQLite, has no build step for the frontend and needs no Docker or broker.
 - Shortcut, Notion and GitHub are **read-only until you allow changes**, per provider and per workspace. Then the item drawer offers explicit actions (change state, comment, review, merge...), each confirmed by you. Queue order, pins, deferrals and manual links change only the dashboard.
-- It binds to loopback. As installed, it also serves the UI to other devices over HTTPS, after a password login. Tokens stay on the server, sealed in the desktop keyring or encrypted in the database.
+- As installed, it serves the UI on all interfaces at port 7788: this machine over plain HTTP on loopback, other devices only over HTTPS after a password sign-in. Tokens stay on the server, sealed in the desktop keyring or encrypted in the database.
 
 ## Contents
 
@@ -31,7 +31,7 @@ git clone <this repo> agent-tracker && cd agent-tracker
 ./scripts/install.sh --no-boot  # start at login instead of at boot
 ```
 
-Then open <http://127.0.0.1:7788/> on the machine itself, or `https://<machine>:7443/` from another device (see [Network access](#network-access)).
+Then open <http://127.0.0.1:7788/> on the machine itself, or `https://<machine>:7788/` from another device (see [Network access](#network-access)).
 
 The installer does the following:
 
@@ -356,7 +356,14 @@ Transcripts are kept only for sessions the dashboard hosts, at most 400 entries 
 
 ## Network access
 
-The installer sets `AGENT_TRACKER_LAN_LISTEN=0.0.0.0:7443`, so the dashboard is also served on the machine's network interfaces at `https://<machine>:7443/`. The loopback address `http://127.0.0.1:7788/` is unchanged and needs no sign-in.
+The installer sets `AGENT_TRACKER_ADDR=0.0.0.0:7788`, so the main UI listens on every interface, on one port:
+
+| Client | Protocol | Sign-in |
+|---|---|---|
+| This machine, via `127.0.0.1` / `localhost` | HTTP (or HTTPS) | none |
+| Any other device | HTTPS only: plain HTTP gets a redirect to `https://` on the same port and no content | password |
+
+To keep the dashboard on this machine only, set `AGENT_TRACKER_ADDR=127.0.0.1:7788` (or re-run the installer with `--no-lan`). `AGENT_TRACKER_LAN_LISTEN` can still add network access on a separate port while the main address stays on loopback.
 
 - **Encrypted.** Only TLS 1.3. Plain HTTP and older TLS versions are refused. By default the certificate is self-signed and generated in `~/.config/agent-tracker/web/`, for the host name, `<host>.local` and the machine's addresses. Browsers warn about it once: check that the fingerprint they show matches the one in Settings → Network access, or in the log line `network listener`. To use your own certificate, set `AGENT_TRACKER_TLS_CERT` and `AGENT_TRACKER_TLS_KEY`.
 - **Password sign-in.** Set the password with `agent-tracker web-password` or in Settings → Network access on the loopback address. It must be at least 12 characters and is stored as a PBKDF2-SHA256 hash (600,000 iterations). Until a password is set, nobody can sign in over the network. Setting a new password signs every browser out.
@@ -364,7 +371,7 @@ The installer sets `AGENT_TRACKER_LAN_LISTEN=0.0.0.0:7443`, so the dashboard is 
 - **Brute force.** Sign-in is refused for 15 minutes after 5 failures from an address, or 30 failures overall. Every attempt is audited.
 - **Same protections as loopback.** Writes still need a same-origin `https` `Origin` header and the `X-Agent-Tracker` header. Requests whose `Host` is not this machine's name or address are refused (add others to `AGENT_TRACKER_ALLOWED_HOSTS`). HSTS is sent.
 - **Kept local.** Claude hooks and changing the password are accepted only on loopback.
-- **Turning it off.** Re-run the installer with `--no-lan`, or comment out `AGENT_TRACKER_LAN_LISTEN` in `~/.config/agent-tracker/env` and restart the service. A host firewall can narrow it further, for example to your LAN.
+- **Turning it off.** Re-run the installer with `--no-lan`, or set `AGENT_TRACKER_ADDR=127.0.0.1:7788` in `~/.config/agent-tracker/env` and restart the service. A host firewall can narrow it further, for example to your LAN.
 
 Anyone who signs in can do everything the dashboard can: answer Claude prompts, start sessions in approved roots and, if allowed, change Shortcut, GitHub and Notion. Use a strong password.
 
@@ -401,7 +408,7 @@ Tokens stored in plain text by earlier versions are sealed automatically at star
 
 ## Permissions and security
 
-- **Loopback, plus an authenticated HTTPS listener.** The main server binds to `127.0.0.1:7788` and refuses non-loopback addresses unless you set `AGENT_TRACKER_ALLOW_NONLOOPBACK=1`. Network access goes only through the separate TLS 1.3 listener with a password sign-in (see [Network access](#network-access)). Requests with an unexpected `Host` header are rejected (DNS-rebinding protection).
+- **Network clients need HTTPS and a password.** Only connections from loopback are served without a sign-in. Every other client must use TLS 1.3 and sign in; plain HTTP from them gets only a redirect (see [Network access](#network-access)). Requests with an unexpected `Host` header are rejected (DNS-rebinding protection).
 - **Browser writes** require a same-origin `Origin` header and an `X-Agent-Tracker` header. A cross-site page cannot send them without a CORS preflight, which the server never grants.
 - **Content Security Policy:** `default-src 'self'`, with no inline script and no framing.
 - **Hooks** authenticate with a random per-install token, compared in constant time.
@@ -448,7 +455,7 @@ Integration overhead is reported separately and is not part of the server budget
 
 | Symptom | Fix |
 |---|---|
-| Page says "host not allowed" (421) | Open the dashboard as `http://127.0.0.1:7788` or `http://localhost:7788`. To use another name, set `AGENT_TRACKER_ALLOWED_HOSTS=name:port` in the env file. |
+| Page says "host not allowed" (421) | On this machine, open `http://127.0.0.1:7788`. From another device, use the machine's host name, `<host>.local` or one of its addresses. To use another name (a DNS alias, say), set `AGENT_TRACKER_ALLOWED_HOSTS=name:port` in the env file. |
 | "Local discovery unavailable" | `claude` was not found by the service, or it is too old for `claude agents --json`. Run `systemd-run --user --wait --pipe -p EnvironmentFile=$HOME/.config/agent-tracker/env ~/.local/bin/agent-tracker doctor`, then fix `AGENT_TRACKER_CLAUDE` or `PATH` in the env file. |
 | "Agent SDK bridge not installed" | Install Node and rerun `./scripts/install.sh`, or set `AGENT_TRACKER_NODE`. |
 | `the desktop keyring is locked` | Tokens were stored in the keyring, which is locked now. Log in to the desktop, or set `AGENT_TRACKER_SECRETS=file` in the env file and run `agent-tracker setup` again. |

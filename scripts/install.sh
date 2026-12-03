@@ -4,7 +4,7 @@
 #   ./scripts/install.sh --demo     also add demo workspaces (fixture data, no credentials)
 #   ./scripts/install.sh --no-start install files only
 #   ./scripts/install.sh --no-boot  start at login instead of at boot (no linger)
-#   ./scripts/install.sh --no-lan   serve the UI on loopback only (no HTTPS network listener)
+#   ./scripts/install.sh --no-lan   serve the UI on loopback only (default: also to the network, HTTPS + sign-in)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DEMO=0; START=1; BOOT=1; LAN=1
@@ -61,6 +61,8 @@ if [ ! -f "$ENV_FILE" ]; then
   for b in "$NODE" "$CLAUDE" "$GH"; do [ -n "$b" ] && P="$(dirname "$b"):$P"; done
   {
     echo "# agent-tracker service environment (read by systemd and install.sh)"
+    echo "# 0.0.0.0:7788 also serves other devices: HTTPS with a password sign-in (agent-tracker"
+    echo "# web-password); this machine keeps http://127.0.0.1:7788. 127.0.0.1:7788 = this machine only."
     echo "AGENT_TRACKER_ADDR=127.0.0.1:7788"
     echo "PATH=$P"
     [ -n "$NODE" ] && echo "AGENT_TRACKER_NODE=$NODE"
@@ -81,13 +83,14 @@ fi
 if [ "$BOOT" = 1 ] && ! grep -q '^AGENT_TRACKER_SECRETS=' "$ENV_FILE"; then
   echo "AGENT_TRACKER_SECRETS=file" >> "$ENV_FILE"
 fi
-# Network access (HTTPS + password login); kept in step with --no-lan on re-install.
-if [ "$LAN" = 1 ] && ! grep -q '^#\?AGENT_TRACKER_LAN_LISTEN=' "$ENV_FILE"; then
-  { echo "# Serve the dashboard to other devices over HTTPS, after a password login (agent-tracker web-password):"
-    echo "AGENT_TRACKER_LAN_LISTEN=0.0.0.0:7443"; } >> "$ENV_FILE"
-elif [ "$LAN" = 0 ]; then
-  sed -i 's/^AGENT_TRACKER_LAN_LISTEN=/#AGENT_TRACKER_LAN_LISTEN=/' "$ENV_FILE"
+# Network access (HTTPS + password sign-in on the same port); kept in step with --no-lan.
+PORT="$(sed -n 's/^AGENT_TRACKER_ADDR=.*://p' "$ENV_FILE")"; PORT="${PORT:-7788}"
+if [ "$LAN" = 1 ]; then
+  sed -i "s/^AGENT_TRACKER_ADDR=127\.0\.0\.1:/AGENT_TRACKER_ADDR=0.0.0.0:/" "$ENV_FILE"
+else
+  sed -i "s/^AGENT_TRACKER_ADDR=0\.0\.0\.0:/AGENT_TRACKER_ADDR=127.0.0.1:/" "$ENV_FILE"
 fi
+sed -i 's/^AGENT_TRACKER_LAN_LISTEN=/#AGENT_TRACKER_LAN_LISTEN=/' "$ENV_FILE"
 if [ "$DEMO" = 1 ]; then
   sed -i 's/^AGENT_TRACKER_DEMO=.*/AGENT_TRACKER_DEMO=1/' "$ENV_FILE"; grep -q '^AGENT_TRACKER_DEMO=' "$ENV_FILE" || echo "AGENT_TRACKER_DEMO=1" >> "$ENV_FILE"
 fi
@@ -99,7 +102,7 @@ systemctl --user daemon-reload
 echo "==> Checking dependencies as the service sees them (non-interactive)"
 systemd-run --user --wait --pipe --quiet -p EnvironmentFile="$ENV_FILE" "$BIN_DIR/agent-tracker" doctor || echo "    (doctor reported problems; see above)"
 
-if grep -q '^AGENT_TRACKER_LAN_LISTEN=' "$ENV_FILE"; then
+if [ "$LAN" = 1 ]; then
   if [ -t 0 ] && ! "$BIN_DIR/agent-tracker" web-password --check 2>/dev/null; then
     echo "==> Set the password for network access to the dashboard"
     "$BIN_DIR/agent-tracker" web-password || echo "    (skipped: set it later with agent-tracker web-password)"
@@ -114,14 +117,12 @@ fi
 if [ "$START" = 1 ]; then
   systemctl --user enable agent-tracker.service >/dev/null
   systemctl --user restart agent-tracker.service
-  ADDR="$(sed -n 's/^AGENT_TRACKER_ADDR=//p' "$ENV_FILE")"
-  for _ in $(seq 1 20); do curl -fsS "http://${ADDR:-127.0.0.1:7788}/healthz" >/dev/null 2>&1 && break; sleep 0.5; done
-  echo "==> Running: http://${ADDR:-127.0.0.1:7788}/"
+  for _ in $(seq 1 20); do curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break; sleep 0.5; done
+  echo "==> Running: http://127.0.0.1:$PORT/"
   echo "    Logs:    journalctl --user -u agent-tracker -f"
   if [ "$BOOT" = 1 ]; then echo "    Starts at boot."; else echo "    Starts at login. To start at boot: loginctl enable-linger \"$USER\""; fi
-  if grep -q '^AGENT_TRACKER_LAN_LISTEN=' "$ENV_FILE"; then
-    PORT="$(sed -n 's/^AGENT_TRACKER_LAN_LISTEN=.*://p' "$ENV_FILE")"
-    echo "    Network: https://$(hostname):${PORT:-7443}/ (self-signed certificate; fingerprint in the log and Settings → Network access)"
+  if [ "$LAN" = 1 ]; then
+    echo "    Network: https://$(hostname):$PORT/ (password sign-in; self-signed certificate, fingerprint in Settings → Network access)"
   fi
   echo "    Credentials: open the dashboard (a setup dialog appears) or run: agent-tracker setup"
 fi

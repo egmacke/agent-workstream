@@ -745,7 +745,7 @@ async function renderSettingsTab(tab) {
   } else if (tab === 'network') {
     const n = S.boot.lan || {};
     el.innerHTML = !n.enabled
-      ? `<p>The dashboard is only served on this machine's loopback address. To reach it from other devices, set <code>AGENT_TRACKER_LAN_LISTEN=0.0.0.0:7443</code> in <code>~/.config/agent-tracker/env</code> (the installer does this) and restart the service. It is then served over HTTPS, and only after signing in with a password.</p>`
+      ? `<p>The dashboard is only served on this machine's loopback address. To reach it from other devices, set <code>AGENT_TRACKER_ADDR=0.0.0.0:7788</code> in <code>~/.config/agent-tracker/env</code> (the installer does this) and restart the service. Other devices then get it over HTTPS on the same port, after signing in with a password; this machine keeps <code>http://127.0.0.1:7788</code>.</p>`
       : `<dl class="kv"><dt>Address</dt><dd class="mono">https://&lt;this machine&gt;:${esc((n.addr || '').split(':').pop())}/</dd>
           <dt>Certificate</dt><dd>${n.custom_cert ? 'your certificate' : 'self-signed: your browser will warn once; check that it shows this SHA-256 fingerprint'}<br><span class="mono small">${esc((n.fingerprint || '').match(/../g)?.join(':') || '')}</span></dd>
           <dt>Password</dt><dd>${n.password_set ? '<span class="st ok">set</span>' : '<span class="st bad">not set: network sign-in is disabled</span>'}</dd></dl>
