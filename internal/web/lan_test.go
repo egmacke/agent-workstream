@@ -1,0 +1,141 @@
+package web
+
+import (
+	"crypto/tls"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egmacke/agent-tracker/internal/app"
+	"github.com/egmacke/agent-tracker/internal/claude"
+	"github.com/egmacke/agent-tracker/internal/store"
+)
+
+func TestLANListener(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := app.New(app.Config{}, st, claude.New(claude.Config{Host: "h"}, st, log), log)
+	s := &Server{App: a, Log: log, Addr: "127.0.0.1:7788", HookToken: "secret-token"}
+	tc, info, err := LANTLS(filepath.Join(dir, "web"), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tc.MinVersion != tls.VersionTLS13 || len(info.Fingerprint) != 64 {
+		t.Fatalf("tls: %+v", info)
+	}
+	_ = s.Handler()
+	ts := httptest.NewUnstartedServer(nil)
+	ts.TLS = tc
+	s.LAN = info
+	s.LAN.Addr = ts.Listener.Addr().String()
+	ts.Config.Handler = s.LANHandler()
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	base := ts.URL // https://127.0.0.1:port
+
+	jar, _ := cookiejar.New(nil)
+	cl := ts.Client()
+	cl.Jar = jar
+	cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	do := func(method, path, origin, body string, hdr map[string]string) *http.Response {
+		req, _ := http.NewRequest(method, base+path, strings.NewReader(body))
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	api := map[string]string{"X-Agent-Tracker": "1", "Content-Type": "application/json"}
+
+	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 401 {
+		t.Fatalf("unauthenticated API: %d", r.StatusCode)
+	}
+	if r := do("GET", "/", "", "", nil); r.StatusCode != 303 || r.Header.Get("Location") != "/login" {
+		t.Fatalf("unauthenticated page: %d %s", r.StatusCode, r.Header.Get("Location"))
+	}
+	// No password set yet: sign-in is impossible.
+	if r := do("POST", "/login", base, "password=whatever", form); r.StatusCode != 200 {
+		t.Fatalf("login without password configured: %d", r.StatusCode)
+	}
+	if err := SetWebPassword(st, "short"); err == nil {
+		t.Fatal("short password accepted")
+	}
+	if err := SetWebPassword(st, "correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(st.Setting("web.password"), "horse") {
+		t.Fatal("password stored in the clear")
+	}
+	if r := do("POST", "/login", "https://evil.example", "password=correct+horse+battery", form); r.StatusCode != 401 {
+		t.Fatalf("cross-site login: %d", r.StatusCode)
+	}
+	if r := do("POST", "/login", base, "password=wrong", form); r.StatusCode != 401 {
+		t.Fatalf("wrong password: %d", r.StatusCode)
+	}
+	r := do("POST", "/login", base, "password="+url.QueryEscape("correct horse battery"), form)
+	if r.StatusCode != 303 {
+		t.Fatalf("login: %d", r.StatusCode)
+	}
+	var ck *http.Cookie
+	for _, c := range r.Cookies() {
+		if c.Name == cookieName {
+			ck = c
+		}
+	}
+	if ck == nil || !ck.Secure || !ck.HttpOnly || ck.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("session cookie: %+v", ck)
+	}
+	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 200 || r.Header.Get("Strict-Transport-Security") == "" {
+		t.Fatalf("signed-in API: %d", r.StatusCode)
+	}
+	if r := do("POST", "/api/select", base, `{}`, api); r.StatusCode != 200 {
+		t.Fatalf("signed-in write: %d", r.StatusCode)
+	}
+	if r := do("POST", "/api/select", strings.Replace(base, "https", "http", 1), `{}`, api); r.StatusCode != 403 {
+		t.Fatalf("write with an http origin: %d", r.StatusCode)
+	}
+	for _, p := range []string{"/hooks/claude", "/api/web-password"} {
+		if r := do("POST", p, base, `{"password":"another long password"}`, map[string]string{"X-Agent-Tracker": "1", "X-Agent-Tracker-Token": "secret-token"}); r.StatusCode != 403 {
+			t.Fatalf("%s over the network: %d", p, r.StatusCode)
+		}
+	}
+	// Host headers that are not this machine are refused (DNS rebinding).
+	req, _ := http.NewRequest("GET", base+"/healthz", nil)
+	req.Host = "evil.example:" + strings.Split(s.LAN.Addr, ":")[1]
+	if resp, err := cl.Do(req); err != nil || resp.StatusCode != 421 {
+		t.Fatalf("foreign host: %v", err)
+	}
+	// Signing out ends the session.
+	if r := do("POST", "/logout", base, `{}`, api); r.StatusCode != 200 {
+		t.Fatalf("logout: %d", r.StatusCode)
+	}
+	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 401 {
+		t.Fatalf("after logout: %d", r.StatusCode)
+	}
+	// Repeated failures are throttled, even with the right password.
+	for i := 0; i < 5; i++ {
+		do("POST", "/login", base, "password=nope", form)
+	}
+	if r := do("POST", "/login", base, "password="+url.QueryEscape("correct horse battery"), form); r.StatusCode != 401 {
+		t.Fatalf("throttled login: %d", r.StatusCode)
+	}
+}

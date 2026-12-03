@@ -18,6 +18,7 @@ async function api(path, body) {
   const txt = await r.text();
   let data = null;
   try { data = txt ? JSON.parse(txt) : null; } catch { data = { error: txt }; }
+  if (r.status === 401 && path.startsWith('/api/')) { location.href = '/login'; }
   if (!r.ok) { const e = new Error((data && data.error) || `HTTP ${r.status}`); e.status = r.status; e.data = data; throw e; }
   return data;
 }
@@ -634,7 +635,7 @@ const splitLines = (s) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
 
 async function openSettings(tab = 'workspaces') {
   S.boot = await api('/api/bootstrap');
-  const tabs = [['workspaces', 'Workspaces'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['remote', 'Remote'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
+  const tabs = [['workspaces', 'Workspaces'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['remote', 'Remote'], ['network', 'Network access'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
   openModal('Settings', `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div><div id="settings-body"></div>`);
   renderSettingsTab(tab);
 }
@@ -741,6 +742,23 @@ async function renderSettingsTab(tab) {
     $('#cl-clear').onclick = async () => { if (!confirm('Delete cached transcripts, last outputs and decided request inputs?')) return; await api('/api/sessions/clear-content', {}); toast('Cleared cached session content'); };
   } else if (tab === 'remote') {
     renderRemoteTab(el);
+  } else if (tab === 'network') {
+    const n = S.boot.lan || {};
+    el.innerHTML = !n.enabled
+      ? `<p>The dashboard is only served on this machine's loopback address. To reach it from other devices, set <code>AGENT_TRACKER_LAN_LISTEN=0.0.0.0:7443</code> in <code>~/.config/agent-tracker/env</code> (the installer does this) and restart the service. It is then served over HTTPS, and only after signing in with a password.</p>`
+      : `<dl class="kv"><dt>Address</dt><dd class="mono">https://&lt;this machine&gt;:${esc((n.addr || '').split(':').pop())}/</dd>
+          <dt>Certificate</dt><dd>${n.custom_cert ? 'your certificate' : 'self-signed: your browser will warn once; check that it shows this SHA-256 fingerprint'}<br><span class="mono small">${esc((n.fingerprint || '').match(/../g)?.join(':') || '')}</span></dd>
+          <dt>Password</dt><dd>${n.password_set ? '<span class="st ok">set</span>' : '<span class="st bad">not set: network sign-in is disabled</span>'}</dd></dl>
+        ${n.via_network ? `<p class="faint">The password can only be changed on the machine itself (loopback address or <code>agent-tracker web-password</code>).</p><button class="btn" id="net-logout">Sign out</button>`
+        : `<form id="net-pw" class="form"><label for="net-pw1">New password (12+ characters)</label><input type="password" id="net-pw1" autocomplete="new-password" minlength="12" required>
+            <label for="net-pw2">Repeat</label><input type="password" id="net-pw2" autocomplete="new-password" minlength="12" required>
+            <div class="full line"><button class="btn primary" type="submit">Set password</button> <span class="faint">Signs out every browser connected over the network.</span></div></form>`}`;
+    $('#net-logout') && ($('#net-logout').onclick = async () => { await api('/logout', {}).catch(() => {}); location.href = '/login'; });
+    $('#net-pw') && ($('#net-pw').onsubmit = async (e) => {
+      e.preventDefault();
+      if ($('#net-pw1').value !== $('#net-pw2').value) { toast('The passwords differ', true); return; }
+      try { await api('/api/web-password', { password: $('#net-pw1').value }); toast('Password set'); await reboot(); renderSettingsTab('network'); } catch (err) { toast(err.message, true); }
+    });
   } else if (tab === 'diag') {
     const d = await api('/api/diagnostics');
     el.innerHTML = `<pre class="mono">${esc(JSON.stringify(d, null, 2))}</pre>`;

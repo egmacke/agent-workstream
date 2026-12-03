@@ -44,8 +44,13 @@ type Server struct {
 	PeerError  string          // why there is no identity
 	PeerListen string          // address of the peer listener, "" when off
 	allowed    map[string]bool // allowed Host / Origin host:port values
-	stopOnce   sync.Once
-	stop       chan struct{}
+	// LAN serves the UI on a network address over HTTPS with a login.
+	LAN      *LANConfig
+	lan      *lanAuth
+	muxOnce  sync.Once
+	mux      *http.ServeMux
+	stopOnce sync.Once
+	stop     chan struct{}
 }
 
 // Stop ends long-lived event streams so a graceful shutdown is quick.
@@ -74,6 +79,16 @@ func (s *Server) Handler() http.Handler {
 			s.allowed[strings.TrimSpace(h)] = true
 		}
 	}
+	return s.guard(s.routes())
+}
+
+// routes builds the API and UI mux, shared by the loopback and LAN listeners.
+func (s *Server) routes() *http.ServeMux {
+	s.muxOnce.Do(func() { s.mux = s.buildMux() })
+	return s.mux
+}
+
+func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(staticFS, "static")
 	files := http.FileServer(http.FS(sub))
@@ -131,8 +146,9 @@ func (s *Server) Handler() http.Handler {
 	post("/api/hooks/uninstall", s.hooksUninstall)
 	post("/api/demo/fail", s.demoFail)
 	mux.HandleFunc("POST /hooks/claude", s.hook)
-
-	return s.guard(mux)
+	post("/api/web-password", s.setWebPassword)
+	post("/logout", s.logout)
+	return mux
 }
 
 func cacheStatic(h http.Handler) http.Handler {
@@ -165,7 +181,7 @@ func (s *Server) write(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		o := r.Header.Get("Origin")
 		u, err := url.Parse(o)
-		if o == "" || err != nil || !s.allowed[u.Host] || u.Host != r.Host {
+		if o == "" || err != nil || u.Host != r.Host || !s.hostOK(r, u.Host) || (isLAN(r) && u.Scheme != "https") {
 			http.Error(w, "cross-origin write refused", http.StatusForbidden)
 			return
 		}
@@ -224,7 +240,7 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		"workspaces": views, "workstreams": streams,
 		"selected": map[string]string{"workspace": st.Setting("sel.workspace"), "workstream": st.Setting("sel.workstream")},
 		"theme":    st.Setting("theme"), "capabilities": s.App.Claude.Capabilities(), "host": s.App.Claude.Host(),
-		"demo": s.App.Cfg.Demo, "version": s.Version, "setup_needed": s.App.SetupNeeded(), "secret_backend": st.SecretBackend(), "hooks": hookStatus(s.App), "peer_envs": s.App.Claude.PeerEnvironments(),
+		"demo": s.App.Cfg.Demo, "version": s.Version, "setup_needed": s.App.SetupNeeded(), "lan": s.lanInfo(r), "secret_backend": st.SecretBackend(), "hooks": hookStatus(s.App), "peer_envs": s.App.Claude.PeerEnvironments(),
 	})
 }
 

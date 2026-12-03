@@ -153,3 +153,7 @@ h4 { margin: 1rem 0 .4rem; font-size: .95rem; }
 .actions .act-row textarea, .actions .act-row input[type=text] { flex: 1; min-width: 12rem; }
 .setup fieldset { margin: .5rem 0; }
 .setup input[type=password] { width: 100%; }
+body.login { display: grid; place-items: center; min-height: 100vh; }
+.login-box { max-width: 26rem; padding: 2rem; }
+.login-box input[type=password] { width: 100%; margin: .5rem 0 1rem; }
+.login-box .err { color: var(--bad); }

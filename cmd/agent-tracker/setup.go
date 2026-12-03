@@ -17,6 +17,7 @@ import (
 	"github.com/egmacke/agent-tracker/internal/claude"
 	"github.com/egmacke/agent-tracker/internal/store"
 	"github.com/egmacke/agent-tracker/internal/vault"
+	"github.com/egmacke/agent-tracker/internal/web"
 )
 
 // secretMode is AGENT_TRACKER_SECRETS (keyring, file or auto). Commands
@@ -179,5 +180,56 @@ func setupCmd(args []string) int {
 	if failed {
 		return 1
 	}
+	return 0
+}
+
+// webPasswordCmd sets the password for network (HTTPS) access to the
+// dashboard. Setting it signs out every browser.
+func webPasswordCmd(args []string) int {
+	fs := flag.NewFlagSet("web-password", flag.ExitOnError)
+	db := fs.String("db", "", "database path (default: XDG data dir)")
+	check := fs.Bool("check", false, "exit 0 if a password is set, 1 if not")
+	_ = fs.Parse(args)
+	paths := defaultPaths()
+	if *db != "" {
+		paths["db"] = *db
+	}
+	if *check {
+		st, err := store.Open(paths["db"])
+		if err != nil {
+			return 1
+		}
+		defer st.Close()
+		if st.Setting("web.password") == "" {
+			return 1
+		}
+		return 0
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintln(os.Stderr, "agent-tracker web-password: run this in a terminal (input is hidden)")
+		return 2
+	}
+	st, err := store.Open(paths["db"])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-tracker web-password:", err)
+		return 1
+	}
+	defer st.Close()
+	read := func(q string) string {
+		fmt.Print(q)
+		b, _ := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		return string(b)
+	}
+	pw := read("New password for network access (at least 12 characters): ")
+	if read("Repeat it: ") != pw {
+		fmt.Fprintln(os.Stderr, "agent-tracker web-password: the passwords differ")
+		return 1
+	}
+	if err := web.SetWebPassword(st, pw); err != nil {
+		fmt.Fprintln(os.Stderr, "agent-tracker web-password:", err)
+		return 1
+	}
+	fmt.Println("Password set; browsers signed in over the network must sign in again.")
 	return 0
 }
