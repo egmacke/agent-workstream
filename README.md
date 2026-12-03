@@ -4,7 +4,7 @@ A single-user, local web dashboard for your work: what you are working on, what 
 
 - One Go process (about 28 MiB RSS under the benchmark fixture) serves the UI, the JSON API and server-sent events. It stores data in embedded SQLite, has no build step for the frontend and needs no Docker or broker.
 - Shortcut, Notion and GitHub are **read-only until you allow changes**, per provider and per workspace. Then the item drawer offers explicit actions (change state, comment, review, merge...), each confirmed by you. Queue order, pins, deferrals and manual links change only the dashboard.
-- It binds to loopback by default. Tokens stay on the server, sealed in the desktop keyring or encrypted in the database.
+- It binds to loopback. As installed, it also serves the UI to other devices over HTTPS, after a password login. Tokens stay on the server, sealed in the desktop keyring or encrypted in the database.
 
 ## Contents
 
@@ -12,11 +12,12 @@ A single-user, local web dashboard for your work: what you are working on, what 
 2. [First run in the browser](#first-run-in-the-browser)
 3. [Using it](#using-it)
 4. [Claude coverage and control](#claude-coverage-and-control)
-5. [Changing Shortcut, GitHub and Notion](#changing-shortcut-github-and-notion)
-6. [Permissions and security](#permissions-and-security)
-7. [Performance](#performance)
-8. [Troubleshooting](#troubleshooting)
-9. [Development](#development)
+5. [Network access](#network-access)
+6. [Changing Shortcut, GitHub and Notion](#changing-shortcut-github-and-notion)
+7. [Permissions and security](#permissions-and-security)
+8. [Performance](#performance)
+9. [Troubleshooting](#troubleshooting)
+10. [Development](#development)
 
 ## Install
 
@@ -26,9 +27,11 @@ You need Linux with systemd, and Go 1.23 or later to build. Node 18 or later is 
 git clone <this repo> agent-tracker && cd agent-tracker
 ./scripts/install.sh            # build, install, enable and start the user service
 ./scripts/install.sh --demo     # the same, plus two demo workspaces with fixture data
+./scripts/install.sh --no-lan   # loopback only: no network listener
+./scripts/install.sh --no-boot  # start at login instead of at boot
 ```
 
-Then open <http://127.0.0.1:7788/>.
+Then open <http://127.0.0.1:7788/> on the machine itself, or `https://<machine>:7443/` from another device (see [Network access](#network-access)).
 
 The installer does the following:
 
@@ -39,7 +42,9 @@ The installer does the following:
 | Write the service environment | `~/.config/agent-tracker/env`, with absolute paths to `node`, `claude` and `gh`, so the service does not depend on your shell |
 | Install the systemd user unit | `~/.config/systemd/user/agent-tracker.service` (restart-on-failure, logs in the journal) |
 | Run `agent-tracker doctor` through `systemd-run --user` | Shows that the service can find its dependencies and credentials outside an interactive shell |
-| Enable and start the service | The service starts at login |
+| Set the network access password | Prompts for it (hidden) when run in a terminal and none is set |
+| Enable linger | The service starts at boot, before anyone logs in (`--no-boot` to skip) |
+| Enable and start the service | Running now and at every boot |
 
 | Task | Command |
 |---|---|
@@ -47,7 +52,8 @@ The installer does the following:
 | Uninstall | `./scripts/uninstall.sh` (keeps data) or `./scripts/uninstall.sh --purge` (deletes data) |
 | Logs | `journalctl --user -u agent-tracker -f` |
 | Status | `systemctl --user status agent-tracker` |
-| Start at boot, before login | `loginctl enable-linger "$USER"` (undo with `disable-linger`) |
+| Start at login only | `loginctl disable-linger "$USER"` |
+| Network access password | `agent-tracker web-password` |
 | Show paths | `agent-tracker paths` |
 | Check dependencies | `agent-tracker doctor` |
 
@@ -348,6 +354,20 @@ Settings → Claude → *Clear cached session content* deletes these:
 
 Transcripts are kept only for sessions the dashboard hosts, at most 400 entries per session. Each entry is limited to 8 KB.
 
+## Network access
+
+The installer sets `AGENT_TRACKER_LAN_LISTEN=0.0.0.0:7443`, so the dashboard is also served on the machine's network interfaces at `https://<machine>:7443/`. The loopback address `http://127.0.0.1:7788/` is unchanged and needs no sign-in.
+
+- **Encrypted.** Only TLS 1.3. Plain HTTP and older TLS versions are refused. By default the certificate is self-signed and generated in `~/.config/agent-tracker/web/`, for the host name, `<host>.local` and the machine's addresses. Browsers warn about it once: check that the fingerprint they show matches the one in Settings → Network access, or in the log line `network listener`. To use your own certificate, set `AGENT_TRACKER_TLS_CERT` and `AGENT_TRACKER_TLS_KEY`.
+- **Password sign-in.** Set the password with `agent-tracker web-password` or in Settings → Network access on the loopback address. It must be at least 12 characters and is stored as a PBKDF2-SHA256 hash (600,000 iterations). Until a password is set, nobody can sign in over the network. Setting a new password signs every browser out.
+- **Sessions.** Signing in sets a `__Host-` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`) that lasts 30 days. The database stores only its hash. *Sign out* ends it.
+- **Brute force.** Sign-in is refused for 15 minutes after 5 failures from an address, or 30 failures overall. Every attempt is audited.
+- **Same protections as loopback.** Writes still need a same-origin `https` `Origin` header and the `X-Agent-Tracker` header. Requests whose `Host` is not this machine's name or address are refused (add others to `AGENT_TRACKER_ALLOWED_HOSTS`). HSTS is sent.
+- **Kept local.** Claude hooks and changing the password are accepted only on loopback.
+- **Turning it off.** Re-run the installer with `--no-lan`, or comment out `AGENT_TRACKER_LAN_LISTEN` in `~/.config/agent-tracker/env` and restart the service. A host firewall can narrow it further, for example to your LAN.
+
+Anyone who signs in can do everything the dashboard can: answer Claude prompts, start sessions in approved roots and, if allowed, change Shortcut, GitHub and Notion. Use a strong password.
+
 ## Changing Shortcut, GitHub and Notion
 
 With changes allowed for a provider, the item drawer shows an **Actions** section, built from the record's current state at the provider:
@@ -372,7 +392,8 @@ Demo workspaces apply changes to their in-memory fixtures only.
 
 `AGENT_TRACKER_SECRETS` (in `~/.config/agent-tracker/env`) chooses where tokens are kept:
 
-- `auto` (default): the desktop keyring through the Secret Service (GNOME Keyring, KWallet) when it is available and unlocked, otherwise `file`.
+- `file` is what the installer sets, because the service starts at boot, before a desktop login could unlock the keyring.
+- `auto` (the default without the installer): the desktop keyring through the Secret Service (GNOME Keyring, KWallet) when it is available and unlocked, otherwise `file`.
 - `keyring`: always the desktop keyring. The database holds only a marker.
 - `file`: AES-256-GCM in the database, under a random key in `~/.config/agent-tracker/secret.key` (mode 0600; refused if other users can read it). Each ciphertext is bound to its workspace and provider. A copy of the database alone does not reveal the tokens.
 
@@ -380,7 +401,7 @@ Tokens stored in plain text by earlier versions are sealed automatically at star
 
 ## Permissions and security
 
-- **Loopback only.** The server binds to `127.0.0.1:7788` and refuses non-loopback addresses unless you set `AGENT_TRACKER_ALLOW_NONLOOPBACK=1`. Requests with an unexpected `Host` header are rejected (DNS-rebinding protection).
+- **Loopback, plus an authenticated HTTPS listener.** The main server binds to `127.0.0.1:7788` and refuses non-loopback addresses unless you set `AGENT_TRACKER_ALLOW_NONLOOPBACK=1`. Network access goes only through the separate TLS 1.3 listener with a password sign-in (see [Network access](#network-access)). Requests with an unexpected `Host` header are rejected (DNS-rebinding protection).
 - **Browser writes** require a same-origin `Origin` header and an `X-Agent-Tracker` header. A cross-site page cannot send them without a CORS preflight, which the server never grants.
 - **Content Security Policy:** `default-src 'self'`, with no inline script and no framing.
 - **Hooks** authenticate with a random per-install token, compared in constant time.

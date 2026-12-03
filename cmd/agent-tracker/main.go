@@ -52,6 +52,8 @@ func main() {
 		os.Exit(peerCmd(args))
 	case "setup":
 		os.Exit(setupCmd(args))
+	case "web-password":
+		os.Exit(webPasswordCmd(args))
 	case "paths":
 		p := defaultPaths()
 		for _, k := range []string{"config", "data", "db", "bridge", "env"} {
@@ -60,7 +62,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|bench|doctor|paths|version|node|remote|peer] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|web-password|bench|doctor|paths|version|node|remote|peer] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -128,6 +130,7 @@ type options struct {
 	db         string
 	quiet      bool
 	peerListen string
+	lanListen  string
 }
 
 func serve(args []string) int {
@@ -136,6 +139,7 @@ func serve(args []string) int {
 	fs.StringVar(&o.addr, "addr", envOr("AGENT_TRACKER_ADDR", "127.0.0.1:7788"), "listen address (loopback by default)")
 	fs.BoolVar(&o.demo, "demo", os.Getenv("AGENT_TRACKER_DEMO") == "1", "add demo workspaces with fixture data (no credentials needed)")
 	fs.StringVar(&o.db, "db", "", "database path (default: XDG data dir)")
+	fs.StringVar(&o.lanListen, "lan-listen", os.Getenv("AGENT_TRACKER_LAN_LISTEN"), "also serve the dashboard on this network address over HTTPS with a password login, e.g. 0.0.0.0:7443 (set the password with agent-tracker web-password)")
 	fs.StringVar(&o.peerListen, "peer-listen", os.Getenv("AGENT_TRACKER_PEER_LISTEN"), "also accept other agent-tracker instances on this address (mutual TLS; only fingerprints you allow), e.g. 0.0.0.0:7790")
 	_ = fs.Parse(args)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -238,6 +242,30 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	a.Log.Info("agent-tracker listening", "url", "http://"+o.addr, "version", version, "db", srv.Paths["db"], "bridge", srv.Paths["bridge"])
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
+	var ls *http.Server
+	if o.lanListen != "" {
+		tc, info, err := web.LANTLS(filepath.Join(srv.Paths["config"], "web"), os.Getenv("AGENT_TRACKER_TLS_CERT"), os.Getenv("AGENT_TRACKER_TLS_KEY"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-tracker: network listener:", err)
+			return 1
+		}
+		info.Addr = o.lanListen
+		srv.LAN = info
+		lln, err := net.Listen("tcp", o.lanListen)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-tracker: network listener:", err)
+			return 1
+		}
+		ls = &http.Server{Handler: srv.LANHandler(), TLSConfig: tc, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, ErrorLog: slogStd(a.Log)}
+		go func() { errc <- ls.ServeTLS(lln, "", "") }()
+		_, port, _ := net.SplitHostPort(o.lanListen)
+		host, _ := os.Hostname()
+		a.Log.Info("network listener (HTTPS, password login)", "url", "https://"+host+":"+port+"/", "cert_sha256", info.Fingerprint, "cert", info.CertPath,
+			"password_set", a.Store.Setting("web.password") != "")
+		if a.Store.Setting("web.password") == "" {
+			a.Log.Warn("network access needs a password: run `agent-tracker web-password` or set one in Settings on http://" + o.addr)
+		}
+	}
 	var ps *http.Server
 	if o.peerListen != "" {
 		pln, err := net.Listen("tcp", o.peerListen)
@@ -262,6 +290,9 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = hs.Shutdown(sctx)
+	if ls != nil {
+		_ = ls.Shutdown(sctx)
+	}
 	if ps != nil {
 		_ = ps.Shutdown(sctx)
 	}
