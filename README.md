@@ -416,7 +416,7 @@ For GitHub and Notion, OAuth uses an app that **you** register, so no third part
 **Shortcut (authorization code with PKCE).** Nothing to register by hand.
 
 1. In the setup dialog, tick **Allow the dashboard to make changes in Shortcut** first if you want changes, then **Sign in with Shortcut**.
-2. The first time, the dashboard registers itself with Shortcut's authorization server (dynamic client registration) for the address you are using, e.g. `http://127.0.0.1:7788/oauth/shortcut/callback`. It registers again if you sign in from another address.
+2. The first time, the dashboard registers itself with Shortcut's authorization server (dynamic client registration). Shortcut approves only loopback redirect addresses, so the callback is always this machine's, e.g. `http://127.0.0.1:7788/oauth/shortcut/callback`. Signing in on this machine completes by itself. From another device (the network address), Shortcut sends that tab to the loopback address, which the device cannot open: copy the tab's whole address and paste it into the dialog. The code in it is useless without the PKCE verifier, which never leaves the server.
 3. Approve access in Shortcut. The dashboard asks for `read`, plus `story-write` and `comment-write` only when changes are allowed, never `write` or `admin`. The PKCE verifier stays on the server. Tokens are sent to the REST API as `Authorization: Bearer` and renewed automatically.
 
 Shortcut documents only API tokens for its REST API; its OAuth server is the one its MCP server uses. If Shortcut's API refuses the OAuth token, the sign-in fails at the identity check with nothing stored, and an API token still works.
