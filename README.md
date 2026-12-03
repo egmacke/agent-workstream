@@ -166,7 +166,8 @@ What the app can see and do depends on the session type. The matrix below was ve
 | Subagents | Hooks (`SubagentStart/Stop`), SDK stream | Start / stop | Last message | Through the parent | Parent |
 | Desktop / IDE-started | If the local CLI process is listed; hooks if enrolled | As interactive | Hooks | No | The app |
 | Cloud / web (`claude.ai/code`) | **No**: there is no documented list API | No | No | No | Open claude.ai/code |
-| Other machines | Only explicitly enrolled hosts that send hooks (see below) | Hooks | Hooks | No | Remote Control URL |
+| Remote hosts over SSH (`agent-tracker node`) | `claude agents --json` on the host; hooks relayed by the node (opt-in) | As local | As local, plus SDK history from the host | As local: **full control of sessions the dashboard starts or resumes there**; terminal sessions are not controlled | `ssh -t <host> claude attach <id>`, or Remote Control |
+| Other machines (hooks only) | Only explicitly enrolled hosts that send hooks (see below) | Hooks | Hooks | No | Remote Control URL |
 | Claude Managed Agents | Not configured; shown as a separate, disabled capability | — | — | — | — |
 
 **There is no account-wide coverage.** Claude Code has no documented interface that lists every session on an account. The dashboard says so in the Other agents section and in Settings.
@@ -198,7 +199,7 @@ curl -s http://127.0.0.1:7788/api/hooks/snippet | jq '{hooks}' > /tmp/at-hooks.j
 claude --settings /tmp/at-hooks.json
 ```
 
-To enrol **another host** (opt-in), forward the dashboard port to it over SSH (`ssh -R 7788:127.0.0.1:7788 host`) and install the same hook JSON there. Its sessions appear with that host's name, observed only.
+To enrol **another host for observation only**, forward the dashboard port to it over SSH (`ssh -R 7788:127.0.0.1:7788 host`) and install the same hook JSON there. Its sessions appear with that host's name, observed only. An [SSH environment](#remote-hosts-over-ssh) does this and more, so prefer it.
 
 ### Control path
 
@@ -227,6 +228,52 @@ Control uses the official **Claude Agent SDK** through a small Node child proces
 
 The same flow runs without credentials in demo mode: the demo session `sc-1042 retry webhook delivery` has a pending approval.
 
+### Remote hosts over SSH
+
+An SSH environment lets the dashboard discover, start and control Claude sessions on another machine. The dashboard runs `agent-tracker node` on the host through your system `ssh` client and talks to it over that connection's stdin and stdout.
+
+- **Encrypted and authenticated by SSH.** `BatchMode=yes`, so the connection never prompts. By default the host key must already be in `known_hosts`. You can choose *accept on first connection* (`accept-new`) per host. Agent, X11 and port forwarding are forced off whatever `~/.ssh/config` says. Aliases, keys, `ProxyJump` and other settings in `~/.ssh/config` still apply.
+- **Not a shell.** The node offers a fixed set of operations:
+  - `hello`
+  - `agents` (`claude agents --json`, with git info read on the host)
+  - `checkdir`
+  - hook install and remove
+  - Agent SDK bridge commands
+  
+  The node picks its own `claude` binary. It ignores any binary path or environment variables sent by the dashboard. It checks the working directory itself, with symlinks resolved on the host.
+- **Two layers of roots.** The environment's allowed roots are checked on the host. The host can also set its own limit with `agent-tracker node --roots`, which applies even if the dashboard is misconfigured.
+- **Same rules as local sessions.** Sessions the dashboard starts or resumes on the host are fully controllable. Terminal sessions are observed only, and resuming a live session is refused with 409. Duplicate and expired decisions are rejected.
+- **If the connection drops**, dashboard control of the host's sessions ends and their pending requests are cancelled and labelled. Reconnection backs off from 5 s to 5 min. *Test connection* retries immediately.
+- **Hooks without a tunnel.** Set a hook relay port and the node listens on the host's `127.0.0.1:<port>`. *Install hooks on host* then adds hooks to the host's Claude settings, and the node relays them over the SSH connection. Relayed hooks use a token derived for that environment, and only loopback `Host` headers are accepted. Prompts that arrive through hooks are shown but never answered.
+
+**Set up a host:**
+
+1. Install the node on the host, from this machine:
+
+   ```bash
+   agent-tracker remote setup [-p port] [-l user] [-i key] [-J jump] [--accept-new] myhost
+   ```
+
+   This checks the host's OS and architecture. It copies this binary to `~/.local/bin/agent-tracker` on the host and installs the Agent SDK bridge there with `npm ci`, which needs Node.js on the host. It then prints `agent-tracker node --check`. For a different OS or architecture, cross-compile and pass `--binary`.
+2. Add the host under **Settings → Remote**. Fill in the SSH host or alias, the allowed roots on the host and, if you want hook relay, a port such as 7789.
+3. Click *Test connection*.
+
+**Least privilege (recommended).** Give the dashboard its own key and restrict that key on the host in `~/.ssh/authorized_keys`, so it can do nothing except run the node:
+
+```text
+restrict,command="~/.local/bin/agent-tracker node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA... agent-tracker
+```
+
+The systemd service has no ssh-agent. Use a key without a passphrase that is restricted as above, or set `SSH_AUTH_SOCK` in `~/.config/agent-tracker/env`. `AGENT_TRACKER_SSH` selects a different ssh client.
+
+**Verified here** with a throwaway `sshd` on a localhost port and the forced-command key above:
+- Discovery over SSH, including SDK history from the host.
+- A Haiku session started on the host. Its `Bash: touch` approval was allowed and the file was created.
+- A duplicate decision was refused with 409.
+- A start in `/etc` was refused with 403.
+- Resuming a live terminal session was refused with 409.
+- After *End*, the session moved to history.
+
 ### Clearing cached session content
 
 Settings → Claude → *Clear cached session content* deletes these:
@@ -244,6 +291,7 @@ Transcripts are kept only for sessions the dashboard hosts, at most 400 entries 
 - **Hooks** authenticate with a random per-install token, compared in constant time.
 - **Tokens** live in the SQLite file (mode 0600) and are never returned to the browser. Diagnostics redact them, and errors containing a token are scrubbed.
 - **Agent operations** apply only to sessions the dashboard registered and roots you approved. There is no general-purpose shell or command endpoint.
+- **Remote hosts** are reached only over SSH, which encrypts and authenticates the traffic. Host keys are checked and forwarding is disabled. The remote node runs a fixed set of operations, and the host can restrict it further with a forced command and `--roots`. SSH targets entered in the browser are validated against a strict character set, so they cannot inject ssh options or shell syntax.
 - **Audit log.** Session starts, decisions, link changes, hook installs and secret updates are recorded in the database `audit` table. Entries are kept for 30 days.
 
 ## Performance

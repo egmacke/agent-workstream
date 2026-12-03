@@ -5,7 +5,9 @@ package claude
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +36,9 @@ type Config struct {
 	PollIdle     time.Duration // poll interval otherwise
 	HistoryEvery time.Duration
 	Demo         bool
+	SSHPath      string // ssh client for remote environments
+	// HookToken seeds per-environment tokens for hooks relayed by remote nodes.
+	HookToken string
 }
 
 // Manager owns session discovery, liveness and control.
@@ -46,8 +52,9 @@ type Manager struct {
 	// Environments returns enabled execution environments.
 	Environments func() []core.Environment
 
-	bridge *Bridge
-	demo   *demoDriver
+	bridge  *Bridge
+	demo    *demoDriver
+	runners map[string]*sshRunner // ssh environment id -> connection
 
 	mu          sync.Mutex
 	caps        Capabilities
@@ -57,6 +64,7 @@ type Manager struct {
 	ended       map[string]bool      // SessionEnd observed
 	controlled  map[string]string    // session id -> bridge key ("demo:" prefix for demo)
 	keyToSess   map[string]string    // bridge key -> session id
+	keyEnv      map[string]string    // bridge key -> ssh environment id ("" = local bridge)
 	alias       map[string]string    // placeholder id -> real session id
 	acks        map[string]chan BridgeEvent
 	decideMu    sync.Mutex
@@ -64,7 +72,7 @@ type Manager struct {
 	spawnCPU    time.Duration
 	spawnWall   time.Duration
 	lastHistory time.Time
-	historyReq  string
+	historyReq  map[string]string // environment ("" = local) -> pending list request
 }
 
 func New(cfg Config, st *store.Store, log *slog.Logger) *Manager {
@@ -88,9 +96,10 @@ func New(cfg Config, st *store.Store, log *slog.Logger) *Manager {
 		Notify:     func() {},
 		Watching:   func() bool { return true },
 		lastPollOK: map[string]time.Time{}, seenAgents: map[string]time.Time{}, seenHook: map[string]time.Time{},
-		ended: map[string]bool{}, controlled: map[string]string{}, keyToSess: map[string]string{}, alias: map[string]string{}, acks: map[string]chan BridgeEvent{},
+		ended: map[string]bool{}, controlled: map[string]string{}, keyToSess: map[string]string{}, keyEnv: map[string]string{}, alias: map[string]string{},
+		acks: map[string]chan BridgeEvent{}, runners: map[string]*sshRunner{}, historyReq: map[string]string{},
 	}
-	m.bridge = &Bridge{Dir: cfg.BridgeDir, NodePath: cfg.NodePath, OnEvent: m.onBridgeEvent, Log: log}
+	m.bridge = &Bridge{Dir: cfg.BridgeDir, NodePath: cfg.NodePath, OnEvent: func(ev BridgeEvent) { m.onBridgeEvent("", ev) }, Log: log}
 	if cfg.Demo {
 		m.demo = newDemoDriver(m)
 	}
@@ -106,6 +115,24 @@ func newID() string {
 }
 
 func (m *Manager) sessionKey(native string) string { return "local:" + m.cfg.Host + ":" + native }
+
+// idFor is the session record id for a Claude session in an environment.
+func (m *Manager) idFor(env core.Environment, native string) string {
+	if env.Kind == "ssh" {
+		return "ssh:" + env.ID + ":" + native
+	}
+	return m.sessionKey(native)
+}
+
+// envByID returns an enabled environment.
+func (m *Manager) envByID(id string) (core.Environment, bool) {
+	for _, e := range m.Environments() {
+		if e.ID == id && e.Enabled {
+			return e, true
+		}
+	}
+	return core.Environment{}, false
+}
 
 // ---------------------------------------------------------------------------
 // Capability detection
@@ -123,16 +150,18 @@ type Capability struct {
 }
 
 type Capabilities struct {
-	CheckedAt     time.Time    `json:"checked_at"`
-	ClaudePath    string       `json:"claude_path"`
-	ClaudeVersion string       `json:"claude_version"`
-	AgentsJSON    bool         `json:"agents_json"`
-	AgentsError   string       `json:"agents_error,omitempty"`
-	Bridge        bool         `json:"bridge"`
-	BridgeReason  string       `json:"bridge_reason,omitempty"`
-	HooksSeen     bool         `json:"hooks_seen"`
-	Matrix        []Capability `json:"matrix"`
-	AccountWide   string       `json:"account_wide"`
+	CheckedAt     time.Time      `json:"checked_at"`
+	ClaudePath    string         `json:"claude_path"`
+	ClaudeVersion string         `json:"claude_version"`
+	AgentsJSON    bool           `json:"agents_json"`
+	AgentsError   string         `json:"agents_error,omitempty"`
+	Bridge        bool           `json:"bridge"`
+	BridgeReason  string         `json:"bridge_reason,omitempty"`
+	HooksSeen     bool           `json:"hooks_seen"`
+	Matrix        []Capability   `json:"matrix"`
+	AccountWide   string         `json:"account_wide"`
+	SSHPath       string         `json:"ssh_path"`
+	Remotes       []RemoteStatus `json:"remotes"`
 }
 
 // Detect feature-detects the installed Claude Code CLI and bridge.
@@ -192,8 +221,13 @@ func (m *Manager) matrix(c Capabilities) []Capability {
 			Read: "hooks only", Control: "no", Handoff: "the app itself", Via: "claude agents --json, hooks"},
 		{Type: "Cloud / web sessions (claude.ai/code)", Discovery: "no — no documented list API", Status: "no", Read: "no",
 			Control: "no", Handoff: "open claude.ai/code or a pasted session URL", Via: "browser handoff only", Notes: "Not claimed. Cloud sessions are not discovered; open claude.ai/code to view them."},
-		{Type: "Other machines", Discovery: "only hosts that are explicitly enrolled (send hooks to this dashboard)", Status: "via hooks", Read: "hooks",
-			Control: "no", Handoff: "Remote Control URL", Via: "enrolled hooks", Notes: "Disabled by default; the dashboard binds to loopback."},
+		{Type: "Remote hosts over SSH (agent-tracker node)", Discovery: "yes: claude agents --json on the host, plus relayed hooks (opt-in)", Status: "as local",
+			Read:    "hooks (relayed), SDK history, SDK stream for dashboard-started sessions",
+			Control: "dashboard-started or resumed sessions: follow-up, answer, allow/deny, interrupt, resume. Terminal sessions: no (same rule as local)",
+			Handoff: "ssh -t <host> claude attach <id>, or Remote Control", Via: "system ssh client (encrypted, host key checked) running `agent-tracker node`",
+			Notes: "Opt-in per environment. Use a key restricted with a forced command for least privilege."},
+		{Type: "Other machines (hooks only)", Discovery: "only hosts that are explicitly enrolled (send hooks to this dashboard)", Status: "via hooks", Read: "hooks",
+			Control: "no", Handoff: "Remote Control URL", Via: "enrolled hooks over an SSH tunnel", Notes: "Prefer an SSH environment, which also relays hooks."},
 		{Type: "Claude Managed Agents", Discovery: "unconfigured", Status: "unconfigured", Read: "unconfigured", Control: "unconfigured", Handoff: "n/a",
 			Via: "Managed Agents API (separate capability)", Notes: "Not enabled: no Managed Agents API key configured."},
 	}
@@ -201,8 +235,19 @@ func (m *Manager) matrix(c Capabilities) []Capability {
 
 func (m *Manager) Capabilities() Capabilities {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.caps
+	c := m.caps
+	runners := make([]*sshRunner, 0, len(m.runners))
+	for _, r := range m.runners {
+		runners = append(runners, r)
+	}
+	m.mu.Unlock()
+	c.SSHPath = m.cfg.SSHPath
+	c.Remotes = []RemoteStatus{}
+	for _, r := range runners {
+		c.Remotes = append(c.Remotes, r.Status())
+	}
+	sort.Slice(c.Remotes, func(i, j int) bool { return c.Remotes[i].Env < c.Remotes[j].Env })
+	return c
 }
 
 // run executes the claude CLI with a bounded time and records overhead.
@@ -277,6 +322,12 @@ func (m *Manager) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			m.bridge.Stop()
+			m.mu.Lock()
+			for id, r := range m.runners {
+				r.Close()
+				delete(m.runners, id)
+			}
+			m.mu.Unlock()
 			return
 		case <-time.After(time.Second):
 		}
@@ -313,16 +364,17 @@ func (m *Manager) Refresh(ctx context.Context) {
 }
 
 type agentEntry struct {
-	PID        int    `json:"pid"`
-	Cwd        string `json:"cwd"`
-	Kind       string `json:"kind"`
-	StartedAt  int64  `json:"startedAt"`
-	SessionID  string `json:"sessionId"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	State      string `json:"state"`
-	WaitingFor string `json:"waitingFor"`
+	PID        int      `json:"pid"`
+	Cwd        string   `json:"cwd"`
+	Kind       string   `json:"kind"`
+	StartedAt  int64    `json:"startedAt"`
+	SessionID  string   `json:"sessionId"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Status     string   `json:"status"`
+	State      string   `json:"state"`
+	WaitingFor string   `json:"waitingFor"`
+	Git        *GitInfo `json:"git,omitempty"` // set by agent-tracker node on remote hosts
 }
 
 func mapAgentStatus(e agentEntry) string {
@@ -358,16 +410,28 @@ func (m *Manager) pollOnce(ctx context.Context) {
 	m.mu.Lock()
 	ok := m.caps.AgentsJSON
 	m.mu.Unlock()
-	if !ok {
-		return
-	}
 	envs := m.Environments()
 	if len(envs) == 0 {
 		envs = []core.Environment{{ID: "local", Host: "local", Enabled: true, Kind: "local"}}
 	}
+	m.reconcileRunners(envs)
+	var wg sync.WaitGroup
 	seenProfiles := map[string]bool{}
 	for _, env := range envs {
-		if !env.Enabled || (env.Kind != "" && env.Kind != "local") || seenProfiles[env.Profile] {
+		if !env.Enabled {
+			continue
+		}
+		if env.Kind == "ssh" {
+			if r := m.runner(env); r != nil {
+				wg.Add(1)
+				go func(env core.Environment, r *sshRunner) {
+					defer wg.Done()
+					m.pollRemote(ctx, env, r)
+				}(env, r)
+			}
+			continue
+		}
+		if !ok || (env.Kind != "" && env.Kind != "local") || seenProfiles[env.Profile] {
 			continue
 		}
 		seenProfiles[env.Profile] = true
@@ -395,7 +459,163 @@ func (m *Manager) pollOnce(ctx context.Context) {
 			m.observeAgent(env, e, now)
 		}
 	}
+	wg.Wait()
 	m.Notify()
+}
+
+// pollRemote lists Claude sessions on an SSH host through its node.
+func (m *Manager) pollRemote(ctx context.Context, env core.Environment, r *sshRunner) {
+	res, err := r.Call(ctx, map[string]any{"op": "agents", "profile": env.Profile}, 20*time.Second)
+	if err != nil {
+		r.mu.Lock()
+		if r.hello != nil {
+			r.err = "last poll failed: " + err.Error()
+		}
+		r.mu.Unlock()
+		return
+	}
+	var out struct {
+		Entries []agentEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	r.lastOK, r.err = now, ""
+	needHistory := r.historyAt.IsZero()
+	r.mu.Unlock()
+	m.mu.Lock()
+	m.lastPollOK[env.ID] = now
+	m.mu.Unlock()
+	for _, e := range out.Entries {
+		m.observeAgent(env, e, now)
+	}
+	if needHistory {
+		m.requestHistoryOn(env.ID, r)
+	}
+}
+
+// runner returns the SSH connection for an environment, replacing it when
+// the target changed.
+func (m *Manager) runner(env core.Environment) *sshRunner {
+	if env.SSH == nil {
+		return nil
+	}
+	sig := sshSig(*env.SSH)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r := m.runners[env.ID]; r != nil {
+		if r.sig == sig {
+			return r
+		}
+		go r.Close()
+	}
+	id := env.ID
+	r := &sshRunner{envID: id, target: *env.SSH, sig: sig, sshPath: m.cfg.SSHPath, token: m.relayToken(id), log: m.log,
+		onEvent: func(ev BridgeEvent) { m.onBridgeEvent(id, ev) },
+		onHook:  func(ev HookEvent, rc string, g *GitInfo) { m.relayHook(id, ev, rc, g) }}
+	m.runners[id] = r
+	return r
+}
+
+func (m *Manager) runnerByID(id string) *sshRunner {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runners[id]
+}
+
+// reconcileRunners disconnects environments that were removed or disabled.
+func (m *Manager) reconcileRunners(envs []core.Environment) {
+	want := map[string]bool{}
+	for _, e := range envs {
+		if e.Enabled && e.Kind == "ssh" {
+			want[e.ID] = true
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, r := range m.runners {
+		if !want[id] {
+			go r.Close()
+			delete(m.runners, id)
+		}
+	}
+}
+
+// relayToken authenticates hooks relayed by one environment's node. It is
+// derived from the dashboard's hook token, so it is stable and distinct
+// per environment.
+func (m *Manager) relayToken(envID string) string {
+	mac := hmac.New(sha256.New, []byte(m.cfg.HookToken))
+	mac.Write([]byte("relay:" + envID))
+	return hex.EncodeToString(mac.Sum(nil))[:48]
+}
+
+func (m *Manager) hostFor(env core.Environment) string {
+	if env.Kind != "ssh" {
+		return m.cfg.Host
+	}
+	if r := m.runnerByID(env.ID); r != nil {
+		return r.Host()
+	}
+	if env.SSH != nil {
+		return env.SSH.Host
+	}
+	return env.ID
+}
+
+// TestRemote connects (ignoring back-off) and returns the host's status.
+func (m *Manager) TestRemote(ctx context.Context, envID string) (RemoteStatus, error) {
+	env, ok := m.envByID(envID)
+	if !ok || env.Kind != "ssh" {
+		return RemoteStatus{}, fmt.Errorf("%w: no enabled ssh environment %q", ErrNotAllowed, envID)
+	}
+	r := m.runner(env)
+	if err := r.ensure(ctx, true); err != nil {
+		return r.Status(), err
+	}
+	go m.pollRemote(context.Background(), env, r)
+	return r.Status(), nil
+}
+
+// RemoteHooks installs, removes or reports Claude hooks on an SSH host; the
+// node relays them over its connection.
+func (m *Manager) RemoteHooks(ctx context.Context, envID, op string) (json.RawMessage, error) {
+	env, ok := m.envByID(envID)
+	if !ok || env.Kind != "ssh" {
+		return nil, fmt.Errorf("%w: no enabled ssh environment %q", ErrNotAllowed, envID)
+	}
+	switch op {
+	case "install", "uninstall", "status":
+	default:
+		return nil, fmt.Errorf("%w: unknown hooks operation", ErrNotAllowed)
+	}
+	r := m.runner(env)
+	if err := r.ensure(ctx, true); err != nil {
+		return nil, err
+	}
+	res, err := r.call(ctx, map[string]any{"op": "hooks_" + op, "profile": env.Profile}, 20*time.Second)
+	if err == nil && op != "status" {
+		m.st.Audit("hooks."+op, "ssh:"+envID)
+	}
+	return res, err
+}
+
+// RemoteReach describes reachability for sessions on remote environments.
+func (m *Manager) RemoteReach(s core.Session) string {
+	if !strings.HasPrefix(s.ID, "ssh:") {
+		return ""
+	}
+	r := m.runnerByID(s.Env)
+	if r == nil {
+		return "unreachable: environment removed or disabled"
+	}
+	st := r.Status()
+	if st.Connected {
+		return "reachable over ssh (" + st.Target + ")"
+	}
+	return "unreachable: " + firstNonEmpty(st.Error, "not connected")
 }
 
 func (m *Manager) observeAgent(env core.Environment, e agentEntry, now time.Time) {
@@ -406,12 +626,12 @@ func (m *Manager) observeAgent(env core.Environment, e agentEntry, now time.Time
 	if native == "" {
 		native = fmt.Sprintf("pid-%d", e.PID)
 	}
-	id := m.sessionKey(native)
+	id := m.idFor(env, native)
 	s, exists := m.st.Session(id)
 	if !exists {
 		// A background session may later report its sessionId; reuse the id-keyed record.
 		if e.ID != "" && e.SessionID != "" {
-			if old, ok := m.st.Session(m.sessionKey(e.ID)); ok {
+			if old, ok := m.st.Session(m.idFor(env, e.ID)); ok {
 				m.st.DeleteSession(old.ID)
 				s, exists = old, true
 				s.ID = id
@@ -419,7 +639,11 @@ func (m *Manager) observeAgent(env core.Environment, e agentEntry, now time.Time
 		}
 	}
 	prev := s
-	s.ID, s.Provider, s.Host, s.Env, s.Profile = id, "local", m.cfg.Host, env.ID, env.Profile
+	provider := "local"
+	if env.Kind == "ssh" {
+		provider = "ssh"
+	}
+	s.ID, s.Provider, s.Host, s.Env, s.Profile = id, provider, m.hostFor(env), env.ID, env.Profile
 	if s.Kind != "app" {
 		s.Kind = e.Kind
 	}
@@ -452,8 +676,14 @@ func (m *Manager) observeAgent(env core.Environment, e agentEntry, now time.Time
 			s.LastActivity = now
 		}
 	}
-	g := LookupGit(e.Cwd)
-	s.Repo, s.Branch, s.Worktree = g.Repo, g.Branch, g.Worktree
+	g := e.Git
+	if env.Kind != "ssh" {
+		lg := LookupGit(e.Cwd)
+		g = &lg
+	}
+	if g != nil {
+		s.Repo, s.Branch, s.Worktree = g.Repo, g.Branch, g.Worktree
+	}
 	m.applyControlInfo(&s, env)
 	if !exists || sessionChanged(prev, s) {
 		_ = m.st.SaveSession(s)
@@ -477,10 +707,13 @@ func (m *Manager) applyControlInfo(s *core.Session, env core.Environment) {
 	case s.Kind == "background":
 		s.Controllable = false
 		s.ControlReason = "Owned by a Claude background process; the dashboard does not open a second writer."
-		s.HandoffCmd = "claude attach " + firstNonEmpty(s.Name, s.SessionID)
+		s.HandoffCmd = sshPrefix(env) + "claude attach " + firstNonEmpty(s.Name, s.SessionID)
 	case s.Kind == "interactive":
 		s.Controllable = false
 		s.ControlReason = "Owned by an interactive terminal; answer there or via Remote Control."
+		if env.Kind == "ssh" {
+			s.ControlReason = "Owned by an interactive terminal on " + s.Host + "; answer there or via Remote Control."
+		}
 		s.HandoffCmd = ""
 	case s.Kind == "history":
 		s.Controllable = false
@@ -491,6 +724,24 @@ func (m *Manager) applyControlInfo(s *core.Session, env core.Environment) {
 			s.ControlReason = "No supported control path."
 		}
 	}
+}
+
+// sshPrefix is the terminal command prefix that reaches an SSH environment.
+func sshPrefix(env core.Environment) string {
+	if env.Kind != "ssh" || env.SSH == nil {
+		return ""
+	}
+	p := "ssh -t "
+	if env.SSH.Port > 0 {
+		p += fmt.Sprintf("-p %d ", env.SSH.Port)
+	}
+	if env.SSH.ProxyJump != "" {
+		p += "-J " + env.SSH.ProxyJump + " "
+	}
+	if env.SSH.User != "" {
+		p += env.SSH.User + "@"
+	}
+	return p + env.SSH.Host + " "
 }
 
 func firstNonEmpty(v ...string) string {
@@ -506,29 +757,75 @@ func firstNonEmpty(v ...string) string {
 // History (SDK session enumeration)
 
 func (m *Manager) requestHistory() {
-	if ok, _ := m.bridge.Available(); !ok {
-		return
+	if ok, _ := m.bridge.Available(); ok {
+		m.requestHistoryOn("", nil)
 	}
 	m.mu.Lock()
-	m.historyReq = newID()
-	req := m.historyReq
+	var rs []*sshRunner
+	for _, r := range m.runners {
+		rs = append(rs, r)
+	}
 	m.mu.Unlock()
+	for _, r := range rs {
+		if r.connected() {
+			m.requestHistoryOn(r.envID, r)
+		}
+	}
+}
+
+// requestHistoryOn asks one bridge (local, or a remote node's) for SDK history.
+func (m *Manager) requestHistoryOn(envID string, r *sshRunner) {
+	m.mu.Lock()
+	req := newID()
+	m.historyReq[envID] = req
+	m.mu.Unlock()
+	if r != nil {
+		r.mu.Lock()
+		r.historyAt = time.Now()
+		r.mu.Unlock()
+	}
 	go func() {
-		if err := m.bridge.Send(map[string]any{"op": "list", "reqId": req, "limit": 60}); err != nil {
-			m.log.Warn("history list", "err", err)
+		cmd := map[string]any{"op": "list", "reqId": req, "limit": 60}
+		var err error
+		if r == nil {
+			err = m.bridge.Send(cmd)
+		} else {
+			err = r.Send(cmd, "", nil)
+		}
+		if err != nil {
+			m.log.Warn("history list", "env", envID, "err", err)
 		}
 	}()
 }
 
-func (m *Manager) ingestHistory(entries []HistoryEntry) {
+// envForEvent returns the environment a bridge belongs to ("" = local).
+func (m *Manager) envForEvent(envID string) core.Environment {
+	if envID == "" {
+		return core.Environment{Kind: "local"}
+	}
+	if e, ok := m.envByID(envID); ok {
+		return e
+	}
+	return core.Environment{ID: envID, Kind: "ssh"}
+}
+
+func (m *Manager) ingestHistory(env core.Environment, entries []HistoryEntry) {
+	provider := "local"
+	if env.Kind == "ssh" {
+		provider = "ssh"
+	}
+	host := m.hostFor(env)
 	for _, h := range entries {
-		id := m.sessionKey(h.SessionID)
+		id := m.idFor(env, h.SessionID)
 		s, exists := m.st.Session(id)
 		if exists && s.Kind != "history" {
 			continue // live record wins; history never upgrades liveness
 		}
 		prev := s
-		s.ID, s.Provider, s.Host, s.Kind, s.SessionID = id, "local", m.cfg.Host, "history", h.SessionID
+		s.ID, s.Provider, s.Host, s.Kind, s.SessionID = id, provider, host, "history", h.SessionID
+		if env.Kind == "ssh" {
+			s.Env = env.ID
+		}
 		s.Name = Truncate(firstNonEmpty(h.CustomTitle, h.Summary), 120)
 		s.Cwd, s.Branch = h.Cwd, h.GitBranch
 		s.LastActivity = time.UnixMilli(h.LastModified)
@@ -537,12 +834,18 @@ func (m *Manager) ingestHistory(entries []HistoryEntry) {
 			s.Status, s.RawStatus, s.StatusSource = core.SUnknown, "", "SDK listSessions (history)"
 			s.ObservedAt = time.Now()
 		}
-		g := LookupGit(h.Cwd)
-		s.Repo, s.Worktree = g.Repo, g.Worktree
-		if s.Branch == "" || s.Branch == "HEAD" {
-			s.Branch = g.Branch
+		g := h.Git
+		if env.Kind != "ssh" {
+			lg := LookupGit(h.Cwd)
+			g = &lg
 		}
-		m.applyControlInfo(&s, core.Environment{})
+		if g != nil {
+			s.Repo, s.Worktree = g.Repo, g.Worktree
+			if s.Branch == "" || s.Branch == "HEAD" {
+				s.Branch = g.Branch
+			}
+		}
+		m.applyControlInfo(&s, env)
 		if !exists || sessionChanged(prev, s) || prev.LastActivity != s.LastActivity {
 			_ = m.st.SaveSession(s)
 		}
@@ -609,19 +912,39 @@ func (m *Manager) bridgeAliveLocked(id string) bool {
 	if strings.HasPrefix(key, "demo:") {
 		return true
 	}
+	if env := m.keyEnv[key]; env != "" {
+		r := m.runners[env]
+		return r != nil && r.Running()
+	}
 	return m.bridge.Running()
 }
 
+// hostedCount counts sessions hosted by the local bridge.
 func (m *Manager) hostedCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
 	for _, k := range m.controlled {
-		if !strings.HasPrefix(k, "demo:") {
+		if !strings.HasPrefix(k, "demo:") && m.keyEnv[k] == "" {
 			n++
 		}
 	}
 	return n
+}
+
+// sendBridge routes a command to the bridge that hosts the key's session.
+func (m *Manager) sendBridge(key string, cmd map[string]any) error {
+	m.mu.Lock()
+	env := m.keyEnv[key]
+	r := m.runners[env]
+	m.mu.Unlock()
+	if env == "" {
+		return m.bridge.Send(cmd)
+	}
+	if r == nil {
+		return fmt.Errorf("%w: remote environment %s is not connected", ErrUnsupported, env)
+	}
+	return r.Send(cmd, "", nil)
 }
 
 // ---------------------------------------------------------------------------
@@ -648,37 +971,64 @@ type HookEvent struct {
 	Prompt           string          `json:"prompt"`
 }
 
-// HandleHook records a hook event. It never makes a permission decision.
+// hookSource says where a hook event came from.
+type hookSource struct {
+	prefix   string // session id prefix
+	host     string
+	env      string // ssh environment that relayed it
+	provider string
+	git      *GitInfo // git info computed on the remote host
+}
+
+// HandleHook records a hook event posted to this dashboard. It never makes
+// a permission decision.
 func (m *Manager) HandleHook(ev HookEvent, host, remoteControlID string) {
+	if host == "" {
+		host = m.cfg.Host
+	}
+	m.recordHook(hookSource{prefix: "local:" + host + ":", host: host}, ev, remoteControlID)
+}
+
+// relayHook records a hook event relayed by an SSH environment's node.
+func (m *Manager) relayHook(envID string, ev HookEvent, remoteControlID string, g *GitInfo) {
+	env := m.envForEvent(envID)
+	m.recordHook(hookSource{prefix: "ssh:" + envID + ":", host: m.hostFor(env), env: envID, provider: "ssh", git: g}, ev, remoteControlID)
+}
+
+func (m *Manager) recordHook(src hookSource, ev HookEvent, remoteControlID string) {
 	if ev.SessionID == "" {
 		return
 	}
 	now := time.Now()
-	if host == "" {
-		host = m.cfg.Host
-	}
-	id := "local:" + host + ":" + ev.SessionID
+	host := src.host
+	id := src.prefix + ev.SessionID
 	m.mu.Lock()
 	m.seenHook[id] = now
 	m.caps.HooksSeen = true
 	m.mu.Unlock()
 
 	if ev.AgentID != "" && (ev.HookEventName == "SubagentStart" || ev.HookEventName == "SubagentStop") {
-		m.hookSubagent(id, host, ev, now)
+		m.hookSubagent(id, src, ev, now)
 		m.Notify()
 		return
 	}
 	s, exists := m.st.Session(id)
 	prev := s
 	if !exists {
-		s = core.Session{ID: id, Provider: "local", Host: host, Kind: "interactive", SessionID: ev.SessionID, StartedAt: now}
-		if host != m.cfg.Host {
+		s = core.Session{ID: id, Provider: "local", Host: host, Kind: "interactive", SessionID: ev.SessionID, StartedAt: now, Env: src.env}
+		switch {
+		case src.provider != "":
+			s.Provider = src.provider
+		case host != m.cfg.Host:
 			s.Kind, s.Provider = "remote", "hook"
 		}
 	}
 	if ev.Cwd != "" {
 		s.Cwd = ev.Cwd
-		if host == m.cfg.Host {
+		switch {
+		case src.git != nil:
+			s.Repo, s.Branch, s.Worktree = src.git.Repo, src.git.Branch, src.git.Worktree
+		case src.env == "" && host == m.cfg.Host:
 			g := LookupGit(ev.Cwd)
 			s.Repo, s.Branch, s.Worktree = g.Repo, g.Branch, g.Worktree
 		}
@@ -753,11 +1103,11 @@ func (m *Manager) HandleHook(ev HookEvent, host, remoteControlID string) {
 	m.Notify()
 }
 
-func (m *Manager) hookSubagent(parent, host string, ev HookEvent, now time.Time) {
+func (m *Manager) hookSubagent(parent string, src hookSource, ev HookEvent, now time.Time) {
 	id := parent + "/sub:" + ev.AgentID
 	s, exists := m.st.Session(id)
 	if !exists {
-		s = core.Session{ID: id, Provider: "local", Host: host, Kind: "subagent", ParentID: parent, SessionID: ev.SessionID, StartedAt: now, Cwd: ev.Cwd}
+		s = core.Session{ID: id, Provider: firstNonEmpty(src.provider, "local"), Host: src.host, Env: src.env, Kind: "subagent", ParentID: parent, SessionID: ev.SessionID, StartedAt: now, Cwd: ev.Cwd}
 	}
 	s.Name = firstNonEmpty(ev.AgentType, "subagent")
 	s.StatusSource, s.ObservedAt, s.LastActivity = "hook", now, now
@@ -839,7 +1189,7 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 	if !found {
 		return core.Session{}, fmt.Errorf("%w: unknown or disabled environment %q", ErrNotAllowed, o.Env)
 	}
-	if env.Kind != "" && env.Kind != "local" {
+	if env.Kind != "" && env.Kind != "local" && env.Kind != "ssh" {
 		return core.Session{}, fmt.Errorf("%w: launching on %s environments is not supported", ErrUnsupported, env.Kind)
 	}
 	switch o.PermissionMode {
@@ -856,17 +1206,38 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 		}
 		return m.demo.start(o)
 	}
-	if st, err := os.Stat(o.Cwd); err != nil || !st.IsDir() {
-		return core.Session{}, fmt.Errorf("%w: working directory does not exist", ErrNotAllowed)
-	}
-	if !WithinRoots(o.Cwd, env.Roots) {
-		return core.Session{}, fmt.Errorf("%w: %s is outside the environment's approved roots", ErrNotAllowed, o.Cwd)
-	}
 	if o.Resume == "" && strings.TrimSpace(o.Prompt) == "" {
 		return core.Session{}, fmt.Errorf("%w: prompt required", ErrNotAllowed)
 	}
+	var g GitInfo
+	var remote *sshRunner
+	if env.Kind == "ssh" {
+		if remote = m.runner(env); remote == nil {
+			return core.Session{}, fmt.Errorf("%w: environment %s has no ssh target", ErrNotAllowed, env.ID)
+		}
+		// The host checks the directory itself (symlinks resolved there).
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		res, err := remote.Call(ctx, map[string]any{"op": "checkdir", "cwd": o.Cwd, "roots": env.Roots}, 20*time.Second)
+		cancel()
+		if err != nil {
+			return core.Session{}, err
+		}
+		var cd struct {
+			Git GitInfo `json:"git"`
+		}
+		_ = json.Unmarshal(res, &cd)
+		g = cd.Git
+	} else {
+		if st, err := os.Stat(o.Cwd); err != nil || !st.IsDir() {
+			return core.Session{}, fmt.Errorf("%w: working directory does not exist", ErrNotAllowed)
+		}
+		if !WithinRoots(o.Cwd, env.Roots) {
+			return core.Session{}, fmt.Errorf("%w: %s is outside the environment's approved roots", ErrNotAllowed, o.Cwd)
+		}
+		g = LookupGit(o.Cwd)
+	}
 	if o.Resume != "" {
-		id := m.sessionKey(o.Resume)
+		id := m.idFor(env, o.Resume)
 		now := time.Now()
 		m.mu.Lock()
 		_, ctl := m.controlled[id]
@@ -882,25 +1253,27 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 		}
 	}
 	key := newID()
-	placeholder := m.sessionKey("starting-" + key)
+	placeholder := m.idFor(env, "starting-"+key)
 	if o.Resume != "" {
-		placeholder = m.sessionKey(o.Resume)
+		placeholder = m.idFor(env, o.Resume)
 	}
 	prev, _ := m.st.Session(placeholder)
-	g := LookupGit(o.Cwd)
-	s := core.Session{ID: placeholder, Provider: "bridge", Host: m.cfg.Host, Env: env.ID, Profile: env.Profile, Kind: "app",
+	s := core.Session{ID: placeholder, Provider: "bridge", Host: m.hostFor(env), Env: env.ID, Profile: env.Profile, Kind: "app",
 		SessionID: o.Resume, Name: firstNonEmpty(prev.Name, Truncate(o.Prompt, 80)), Cwd: o.Cwd, Repo: g.Repo, Branch: g.Branch, Worktree: g.Worktree,
 		Status: core.SRunning, RawStatus: "starting", StatusSource: "agent-sdk", ObservedAt: time.Now(), StartedAt: time.Now(), LastActivity: time.Now(),
 		Controllable: true, Workspace: o.Workspace}
 	m.mu.Lock()
 	m.controlled[placeholder] = key
 	m.keyToSess[key] = placeholder
+	if remote != nil {
+		m.keyEnv[key] = env.ID
+	}
 	m.mu.Unlock()
 	_ = m.st.SaveSession(s)
 	if o.Prompt != "" {
 		m.st.AppendTranscript(placeholder, "user", o.Prompt)
 	}
-	cmd := map[string]any{"op": "start", "key": key, "cwd": o.Cwd, "prompt": o.Prompt, "claudePath": m.cfg.ClaudePath}
+	cmd := map[string]any{"op": "start", "key": key, "cwd": o.Cwd, "prompt": o.Prompt}
 	if o.Resume != "" {
 		cmd["resume"] = o.Resume
 	}
@@ -910,16 +1283,24 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 	if o.Model != "" {
 		cmd["model"] = o.Model
 	}
-	if env.Profile != "" {
-		cmd["env"] = map[string]string{"CLAUDE_CONFIG_DIR": expandHome(env.Profile)}
+	var err error
+	if remote != nil {
+		// The node picks its own claude binary and expands the profile path.
+		err = remote.Send(cmd, env.Profile, env.Roots)
+	} else {
+		cmd["claudePath"] = m.cfg.ClaudePath
+		if env.Profile != "" {
+			cmd["env"] = map[string]string{"CLAUDE_CONFIG_DIR": expandHome(env.Profile)}
+		}
+		err = m.bridge.Send(cmd)
 	}
-	if err := m.bridge.Send(cmd); err != nil {
+	if err != nil {
 		m.release(placeholder, key)
 		s.Status, s.RawStatus, s.Controllable, s.ControlReason = core.SFailed, "bridge error", false, err.Error()
 		_ = m.st.SaveSession(s)
 		return s, err
 	}
-	m.st.Audit("session.start", fmt.Sprintf("%s cwd=%s resume=%s", placeholder, o.Cwd, o.Resume))
+	m.st.Audit("session.start", fmt.Sprintf("%s env=%s cwd=%s resume=%s", placeholder, env.ID, o.Cwd, o.Resume))
 	if o.LinkItem != "" {
 		_ = m.st.SetManualLink(o.Workspace, core.Link{Src: o.LinkItem, Dst: placeholder, Kind: core.LinkSession, Evidence: "started from dashboard"}, core.OriginManual)
 	}
@@ -931,6 +1312,7 @@ func (m *Manager) release(id, key string) {
 	m.mu.Lock()
 	delete(m.controlled, id)
 	delete(m.keyToSess, key)
+	delete(m.keyEnv, key)
 	m.mu.Unlock()
 }
 
@@ -974,7 +1356,7 @@ func (m *Manager) Send(id, text string) error {
 	if strings.HasPrefix(key, "demo:") {
 		return m.demo.send(id, text)
 	}
-	return m.bridge.Send(map[string]any{"op": "send", "key": key, "text": text})
+	return m.sendBridge(key, map[string]any{"op": "send", "key": key, "text": text})
 }
 
 // Interrupt stops the current turn.
@@ -987,7 +1369,7 @@ func (m *Manager) Interrupt(id string) error {
 	if strings.HasPrefix(key, "demo:") {
 		return m.demo.interrupt(id)
 	}
-	return m.bridge.Send(map[string]any{"op": "interrupt", "key": key})
+	return m.sendBridge(key, map[string]any{"op": "interrupt", "key": key})
 }
 
 // Close ends dashboard control (the conversation is kept and can be resumed).
@@ -999,7 +1381,7 @@ func (m *Manager) Close(id string) error {
 	if strings.HasPrefix(key, "demo:") {
 		return m.demo.close(id)
 	}
-	return m.bridge.Send(map[string]any{"op": "close", "key": key})
+	return m.sendBridge(key, map[string]any{"op": "close", "key": key})
 }
 
 // Decision is an explicit user decision for one pending request.
@@ -1063,7 +1445,7 @@ func (m *Manager) Decide(reqID string, d Decision) (core.Request, error) {
 		if updated != nil {
 			cmd["updatedInput"] = updated
 		}
-		if err := m.bridge.Send(cmd); err != nil {
+		if err := m.sendBridge(key, cmd); err != nil {
 			return r, err
 		}
 	}
@@ -1100,7 +1482,7 @@ func (m *Manager) expire(r core.Request, why string) {
 	if r.Origin == "bridge" {
 		if key, err := m.controlKey(r.SessionID); err == nil {
 			// Deny so Claude does not wait forever; approval always needs an explicit decision.
-			_ = m.bridge.Send(map[string]any{"op": "decide", "key": key, "requestId": r.ID, "behavior": "deny", "message": "Request expired in dashboard without a decision"})
+			_ = m.sendBridge(key, map[string]any{"op": "decide", "key": key, "requestId": r.ID, "behavior": "deny", "message": "Request expired in dashboard without a decision"})
 		}
 	}
 	m.Notify()
@@ -1119,24 +1501,25 @@ func (m *Manager) expireRequests() {
 // ---------------------------------------------------------------------------
 // Bridge events
 
-func (m *Manager) onBridgeEvent(ev BridgeEvent) {
+func (m *Manager) onBridgeEvent(envID string, ev BridgeEvent) {
 	switch ev.Ev {
 	case "list":
 		m.mu.Lock()
-		cur := m.historyReq
+		cur := m.historyReq[envID]
 		m.mu.Unlock()
 		if ev.ReqID == cur && ev.Error == "" {
-			m.ingestHistory(ev.Sessions)
+			m.ingestHistory(m.envForEvent(envID), ev.Sessions)
 		}
 		return
 	case "bridge_exited":
 		m.mu.Lock()
 		var ids []string
 		for id, key := range m.controlled {
-			if !strings.HasPrefix(key, "demo:") {
+			if !strings.HasPrefix(key, "demo:") && m.keyEnv[key] == envID {
 				ids = append(ids, id)
 				delete(m.controlled, id)
 				delete(m.keyToSess, key)
+				delete(m.keyEnv, key)
 			}
 		}
 		m.mu.Unlock()
@@ -1164,7 +1547,7 @@ func (m *Manager) onBridgeEvent(ev BridgeEvent) {
 	now := time.Now()
 	switch ev.Ev {
 	case "started":
-		real := m.sessionKey(ev.SessionID)
+		real := m.idFor(m.envForEvent(envID), ev.SessionID)
 		if real != id {
 			// Move placeholder to the real session identity.
 			m.mu.Lock()

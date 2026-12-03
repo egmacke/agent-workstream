@@ -42,6 +42,10 @@ func main() {
 		os.Exit(bench(args))
 	case "doctor":
 		os.Exit(doctor())
+	case "node":
+		os.Exit(nodeCmd(args))
+	case "remote":
+		os.Exit(remoteCmd(args))
 	case "paths":
 		p := defaultPaths()
 		for _, k := range []string{"config", "data", "db", "bridge", "env"} {
@@ -50,7 +54,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|bench|doctor|paths|version] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|bench|doctor|paths|version|node|remote] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -78,6 +82,14 @@ func defaultPaths() map[string]string {
 		}
 	}
 	return map[string]string{"config": cfg, "data": data, "db": filepath.Join(data, "agent-tracker.db"), "bridge": bridge, "env": filepath.Join(cfg, "env")}
+}
+
+func claudePath() string {
+	return lookup("AGENT_TRACKER_CLAUDE", "claude", ".local/bin/claude", ".claude/local/claude", ".volta/bin/claude", ".npm-global/bin/claude")
+}
+
+func nodePath() string {
+	return lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node")
 }
 
 // lookup finds a binary without relying on an interactive shell's PATH.
@@ -166,12 +178,6 @@ func build(o options) (*web.Server, *app.App, error) {
 	for _, w := range wss {
 		demo = demo || w.Demo
 	}
-	cm := claude.New(claude.Config{
-		ClaudePath: lookup("AGENT_TRACKER_CLAUDE", "claude", ".local/bin/claude", ".claude/local/claude", ".volta/bin/claude", ".npm-global/bin/claude"),
-		NodePath:   lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node"),
-		BridgeDir:  paths["bridge"], Demo: demo,
-	}, st, log)
-	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
 	tok := st.Setting("hook_token")
 	if tok == "" {
 		b := make([]byte, 24)
@@ -179,6 +185,11 @@ func build(o options) (*web.Server, *app.App, error) {
 		tok = hex.EncodeToString(b)
 		_ = st.SetSetting("hook_token", tok)
 	}
+	cm := claude.New(claude.Config{
+		ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: paths["bridge"], Demo: demo,
+		SSHPath: lookup("AGENT_TRACKER_SSH", "ssh"), HookToken: tok,
+	}, st, log)
+	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
 	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, Version: version, Paths: paths, Started: time.Now()}
 	return srv, a, nil
 }
@@ -287,7 +298,7 @@ func doctor() int {
 	} else {
 		check("data dir", true, p["data"])
 	}
-	cl := lookup("AGENT_TRACKER_CLAUDE", "claude", ".local/bin/claude", ".claude/local/claude", ".volta/bin/claude", ".npm-global/bin/claude")
+	cl := claudePath()
 	check("claude CLI", cl != "", cl)
 	if cl != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -295,13 +306,18 @@ func doctor() int {
 		cancel()
 		check("claude agents --json", err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "["), fmt.Sprintf("%d bytes", len(out)))
 	}
-	node := lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node")
+	node := nodePath()
 	if node == "" {
 		warn("node", "not found: dashboard control of Claude sessions disabled (discovery still works)")
 	} else {
 		check("node", true, node)
 		_, err := os.Stat(filepath.Join(p["bridge"], "node_modules", "@anthropic-ai", "claude-agent-sdk"))
 		check("Agent SDK bridge", err == nil, p["bridge"])
+	}
+	if sshp := lookup("AGENT_TRACKER_SSH", "ssh"); sshp == "" {
+		warn("ssh", "not found: SSH environments (remote hosts) unavailable")
+	} else {
+		check("ssh", true, sshp)
 	}
 	if _, err := exec.LookPath("gh"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
