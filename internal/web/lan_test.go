@@ -91,7 +91,14 @@ func TestLANListener(t *testing.T) {
 	if r := do("POST", "/login", base, "password=wrong", form); r.StatusCode != 401 {
 		t.Fatalf("wrong password: %d", r.StatusCode)
 	}
-	r := do("POST", "/login", base, "password="+url.QueryEscape("correct horse battery"), form)
+	// A cross-site form post, as a browser marks it.
+	if r := do("POST", "/login", base, "password="+url.QueryEscape("correct horse battery"),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "cross-site"}); r.StatusCode != 401 {
+		t.Fatalf("cross-site browser login: %d", r.StatusCode)
+	}
+	// A real browser's same-origin form post: Origin may be "null".
+	r := do("POST", "/login", "null", "password="+url.QueryEscape("correct horse battery"),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "same-origin"})
 	if r.StatusCode != 303 {
 		t.Fatalf("login: %d", r.StatusCode)
 	}
@@ -106,6 +113,9 @@ func TestLANListener(t *testing.T) {
 	}
 	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 200 || r.Header.Get("Strict-Transport-Security") == "" {
 		t.Fatalf("signed-in API: %d", r.StatusCode)
+	}
+	if r := do("POST", "/api/select", "null", `{}`, map[string]string{"X-Agent-Tracker": "1", "Sec-Fetch-Site": "same-origin"}); r.StatusCode != 200 {
+		t.Fatalf("browser write: %d", r.StatusCode)
 	}
 	if r := do("POST", "/api/select", base, `{}`, api); r.StatusCode != 200 {
 		t.Fatalf("signed-in write: %d", r.StatusCode)
