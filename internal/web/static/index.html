@@ -15,6 +15,10 @@
     <div class="ws-tabs" id="ws-tabs" role="tablist" aria-label="Workspaces"></div>
     <label class="sr" for="stream-select">Workstream</label>
     <select id="stream-select" title="Workstream (s)"></select>
+    <div class="view-tabs" role="group" aria-label="View">
+      <button type="button" data-view="flow" aria-selected="true" title="Flow view (v)">Flow</button>
+      <button type="button" data-view="lists" aria-selected="false" title="List view (v)">Lists</button>
+    </div>
   </nav>
   <div class="search">
     <label class="sr" for="search">Search tickets, projects, PRs and sessions</label>
@@ -30,6 +34,9 @@
 </header>
 <div id="banner" class="banner" role="status" hidden></div>
 <main id="main" tabindex="-1">
+  <div id="flow-view" class="flow-view" hidden></div>
+  <div id="const-view" class="flow-view const-view" hidden></div>
+  <div id="lists-view" hidden>
   <section class="panel attention" aria-labelledby="h-att">
     <header><h2 id="h-att">Needs attention</h2><span class="count" id="c-att"></span></header>
     <div id="attention" class="list"></div>
@@ -68,6 +75,7 @@
       <div id="other-agents" class="list"></div>
       <p class="coverage" id="coverage"></p>
     </section>
+  </div>
   </div>
 </main>
 <aside id="drawer" class="drawer" aria-labelledby="drawer-title" hidden>

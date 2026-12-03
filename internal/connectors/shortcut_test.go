@@ -63,7 +63,13 @@ func shortcutRoutes(t *testing.T) map[string]http.HandlerFunc {
 			}
 		},
 		"GET /api/v3/stories/2": jsonResp(`{"id":2,"name":"Second","workflow_state_id":2,"owner_ids":["u1"],
-			"updated_at":"2026-11-21T10:00:00Z","branches":[{"name":"me/sc-2-fix"}],"story_links":[{"verb":"blocks","subject_id":1,"object_id":2}]}`),
+			"updated_at":"2026-11-21T10:00:00Z","branches":[{"name":"me/sc-2-fix"}],"story_links":[{"verb":"blocks","subject_id":1,"object_id":2},
+			{"verb":"blocks","subject_id":77,"object_id":2,"created_at":"2026-11-18T09:00:00Z"}]}`),
+		// Another team's story blocking sc-2: fetched for its details.
+		"GET /api/v3/stories/77": jsonResp(`{"id":77,"name":"Fraud rules API","workflow_state_id":3,"owner_ids":["u2"],"updated_at":"2026-11-22T10:00:00Z",
+			"comments":[{"text":"old","author_id":"u2","created_at":"2026-11-19T10:00:00Z"},
+			{"text":"Deploying   Thursday","author_id":"u2","created_at":"2026-11-22T09:00:00Z"},
+			{"text":"gone","author_id":"u1","created_at":"2026-11-23T09:00:00Z","deleted":true}]}`),
 	}
 }
 
@@ -105,9 +111,21 @@ func TestShortcutSync(t *testing.T) {
 			if len(snap.Kinds) != 2 {
 				t.Errorf("kinds = %v", snap.Kinds)
 			}
-			// 3 stories + epics 100 (started) and 102 (unstarted); 101 is done.
-			if len(snap.Items) != 5 {
-				t.Fatalf("items = %d, want 5: %+v", len(snap.Items), snap.Items)
+			// 3 stories, 1 outside blocker + epics 100 (started) and 102 (unstarted); 101 is done.
+			if len(snap.Items) != 6 {
+				t.Fatalf("items = %d, want 6: %+v", len(snap.Items), snap.Items)
+			}
+			x := itemByRef(t, snap, "sc-77")
+			if xd := decodeData[core.StoryData](t, x); !xd.External || xd.LatestComment != "Deploying Thursday" || xd.LatestCommentBy != "bob" {
+				t.Errorf("outside blocker = %+v", xd)
+			}
+			if d1 := decodeData[core.StoryData](t, itemByRef(t, snap, "sc-1")); d1.External {
+				t.Error("a synced story is not external")
+			}
+			for _, l := range snap.Links {
+				if l.Src == "shortcut:w1:story:77" && l.CreatedAt.Format("2006-01-02") != "2026-11-18" {
+					t.Errorf("blocks link time = %v", l.CreatedAt)
+				}
 			}
 
 			s1 := itemByRef(t, snap, "sc-1")
@@ -144,13 +162,14 @@ func TestShortcutSync(t *testing.T) {
 				{"shortcut:w1:story:3", "shortcut:w1:epic:100", core.LinkEpic},
 				{"shortcut:w1:story:1", "shortcut:w1:story:2", core.LinkBlocks},
 				{"shortcut:w1:story:1", "shortcut:w1:story:999", core.LinkRelates},
+				{"shortcut:w1:story:77", "shortcut:w1:story:2", core.LinkBlocks},
 			} {
 				if !hasLink(snap, l.src, l.dst, l.kind) {
 					t.Errorf("missing link %v", l)
 				}
 			}
-			if len(snap.Links) != 4 {
-				t.Errorf("links = %d, want 4 (deduped)", len(snap.Links))
+			if len(snap.Links) != 5 {
+				t.Errorf("links = %d, want 5 (deduped)", len(snap.Links))
 			}
 		})
 	}

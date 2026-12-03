@@ -449,10 +449,17 @@ func (s *Store) ApplySnapshot(ws, provider string, snap core.Snapshot) error {
 func insertLink(tx interface {
 	Exec(string, ...any) (sql.Result, error)
 }, ws, provider string, l core.Link, now int64) error {
+	// The provider's own creation time (e.g. when a Shortcut "blocks" link
+	// was made) wins; otherwise the first time the link was seen stays.
+	created, fromProvider := now, false
+	if !l.CreatedAt.IsZero() && l.CreatedAt.UnixMilli() < now {
+		created, fromProvider = ms(l.CreatedAt), true
+	}
 	// Never overwrite a manual or rejected decision.
 	_, err := tx.Exec(`INSERT INTO links(workspace,src,dst,kind,origin,evidence,provider,created_at) VALUES(?,?,?,?,?,?,?,?)
-		ON CONFLICT(src,dst,kind) DO UPDATE SET origin=excluded.origin, evidence=excluded.evidence, provider=excluded.provider
-		WHERE links.origin NOT IN ('manual','rejected')`, ws, l.Src, l.Dst, l.Kind, l.Origin, l.Evidence, provider, now)
+		ON CONFLICT(src,dst,kind) DO UPDATE SET origin=excluded.origin, evidence=excluded.evidence, provider=excluded.provider,
+		created_at=CASE WHEN ? THEN excluded.created_at ELSE links.created_at END
+		WHERE links.origin NOT IN ('manual','rejected')`, ws, l.Src, l.Dst, l.Kind, l.Origin, l.Evidence, provider, created, fromProvider)
 	return err
 }
 

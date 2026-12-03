@@ -301,7 +301,7 @@ func (s *Shortcut) Sync(ctx context.Context, ws core.Workspace, token, cursor st
 			it.Data = withExternal(it.Data)
 		}
 		snap.Items = append(snap.Items, it)
-		if it.UpdatedAt.After(maxUpdated) {
+		if !external[sty.ID] && it.UpdatedAt.After(maxUpdated) { // the cursor follows the search only
 			maxUpdated = it.UpdatedAt
 		}
 		if sty.EpicID != nil {

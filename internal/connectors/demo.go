@@ -252,6 +252,47 @@ func genFixture(ws core.Workspace, sc DemoScale) fixture {
 		addPR(nil, core.PRData{Author: "priya", HeadRef: "priya/sc-1030-secret-rotation", RequestedReviewers: []string{me}, MergeableState: "clean",
 			Checks: core.Checks{Total: 9, Passed: 9}}, "sc-1030 rotate webhook signing secrets", now.Add(-2*time.Hour))
 	}
+	// Blockers in the first epic: a chain inside the epic (A blocks B
+	// blocks C) and a story from another team blocking a fourth.
+	{
+		byEpic := map[string][]*core.Item{}
+		epic := ""
+		for i := range f.items {
+			it := &f.items[i]
+			if it.Kind != core.KindStory || (it.StateType != core.StateStarted && it.StateType != core.StateUnstarted) {
+				continue
+			}
+			var sd core.StoryData
+			_ = json.Unmarshal(it.Data, &sd)
+			if sd.EpicID != "" && !sd.Blocked {
+				byEpic[sd.EpicID] = append(byEpic[sd.EpicID], it)
+				if l := len(byEpic[sd.EpicID]); l > len(byEpic[epic]) || (l == len(byEpic[epic]) && sd.EpicID < epic) {
+					epic = sd.EpicID
+				}
+			}
+		}
+		open := byEpic[epic]
+		block := func(src, dst *core.Item, ago time.Duration) {
+			var sd core.StoryData
+			_ = json.Unmarshal(dst.Data, &sd)
+			sd.Blocked = true
+			dst.Data = mustData(sd)
+			f.links = append(f.links, core.Link{Workspace: ws.ID, Src: src.ID, Dst: dst.ID, Kind: core.LinkBlocks, Origin: core.OriginProvider,
+				Evidence: "Shortcut story link: blocks", CreatedAt: now.Add(-ago)})
+		}
+		if len(open) >= 4 {
+			block(open[1], open[2], 26*time.Hour)
+			block(open[2], open[3], 5*time.Hour)
+			n := offset + 900
+			ext := core.Item{ID: sid(n), Workspace: ws.ID, Provider: "shortcut", Kind: core.KindStory, NativeID: fmt.Sprint(n), Ref: fmt.Sprintf("sc-%d", n),
+				Title: "Fraud rules API", State: "In Review", StateType: core.StateStarted, Owners: []string{demoPeople[2]},
+				URL: fmt.Sprintf("https://app.shortcut.com/demo/story/%d", n), UpdatedAt: now.Add(-4 * time.Hour),
+				Data: mustData(core.StoryData{External: true, StoryType: "feature", LatestComment: "PR approved; deploying Thursday after the risk review.",
+					LatestCommentBy: demoPeople[2], LatestCommentAt: now.Add(-4 * time.Hour)})}
+			block(&ext, open[0], 72*time.Hour) // before the append moves f.items
+			f.items = append(f.items, ext)
+		}
+	}
 	kinds := []core.PRData{
 		{MergeableState: "dirty", Checks: core.Checks{Total: 6, Passed: 6}},
 		{Checks: core.Checks{Total: 8, Passed: 6, Failed: 2, Failing: []string{"build", "unit"}}},
