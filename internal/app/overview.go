@@ -230,6 +230,11 @@ func (a *App) load(wsID, streamID string) (*dataset, error) {
 	return d, nil
 }
 
+// isExternal: a story synced only because it blocks a synced one.
+func isExternal(it core.Item) bool {
+	return it.Kind == core.KindStory && strings.Contains(string(it.Data), `"external":true`) && dataOf[core.StoryData](it).External
+}
+
 func (d *dataset) itemBasis(it core.Item) string {
 	if b, ok := d.basis[it.Workspace+"/"+it.Provider]; ok {
 		return b
@@ -558,6 +563,9 @@ func (a *App) BuildOverview(wsID, streamID string) (*Overview, error) {
 	dupOf := map[string]string{}
 	var items []core.Item
 	for _, it := range d.byWS {
+		if isExternal(it) {
+			continue // only known as a blocker of something synced
+		}
 		k := it.Provider + "|" + it.Kind + "|" + it.NativeID
 		if first, ok := seenNative[k]; ok {
 			dupOf[it.ID] = first
