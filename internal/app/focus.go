@@ -112,6 +112,15 @@ type Focus struct {
 	Epics       []FocusEpic  `json:"epics"`
 	Steps       []FocusStep  `json:"steps"`
 	Sessions    []FocusAgent `json:"sessions"` // live and recent sessions, to jump back into
+	// Moving: my started stories that need nothing from me right now (in
+	// review, CI running, being built). Not steps; shown under All.
+	Moving []FocusMoving `json:"moving"`
+}
+
+type FocusMoving struct {
+	FocusRef
+	State string `json:"state,omitempty"` // provider state, e.g. In Review
+	Why   string `json:"why,omitempty"`   // what it waits on, from its PRs
 }
 
 // FocusLimits returns the saved stories-in-flight limit and agent slots.
@@ -873,6 +882,18 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			c.Blocked++
 		case "moving":
 			c.Moving++
+			mv := FocusMoving{FocusRef: fc.ref(it.ID), State: it.State}
+			var whys []string
+			for _, pr := range fc.openPRs(it.ID) {
+				if a, ok := actions[pr.ID]; ok && a.Label != "" {
+					whys = append(whys, pr.Ref+": "+a.Label)
+				}
+			}
+			if len(whys) == 0 {
+				whys = append(whys, "No pull request yet")
+			}
+			mv.Why = strings.Join(whys, " · ")
+			f.Moving = append(f.Moving, mv)
 		default:
 			c.Todo++
 		}
@@ -975,7 +996,10 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			}
 		}
 	}
-	markActive(d, steps, f.Epics)
+	markActive(d, steps, f.Epics, f.Moving)
+	if f.Moving == nil {
+		f.Moving = []FocusMoving{}
+	}
 	f.Sessions = focusSessions(d)
 	if stkInstalled() {
 		for i := range steps {
@@ -1035,7 +1059,7 @@ func joinPaths(ps []string) string {
 // markActive flags steps, items and epics that a live agent is working on.
 // A session counts for the items it is linked to (or whose PR branch it is
 // on), and a story and its PRs share their agents.
-func markActive(d *dataset, steps []FocusStep, epics []FocusEpic) {
+func markActive(d *dataset, steps []FocusStep, epics []FocusEpic, moving []FocusMoving) {
 	active := map[string][]FocusAgent{}
 	for _, s := range d.sessions {
 		if !s.Live || (s.Status != core.SRunning && s.Status != core.SWaitingInput && s.Status != core.SWaitingApproval) {
@@ -1066,6 +1090,14 @@ func markActive(d *dataset, steps []FocusStep, epics []FocusEpic) {
 	}
 	if len(active) == 0 {
 		return
+	}
+	for i := range moving {
+		for _, ag := range active[moving[i].ID] {
+			moving[i].Agent = "working"
+			if ag.Status != core.SRunning {
+				moving[i].Agent = "waiting"
+			}
+		}
 	}
 	epicAgents := map[string]map[string]bool{}
 	for i := range steps {

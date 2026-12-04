@@ -109,6 +109,8 @@ The **Focus** view opens by default. It is one ordered list of what to do next, 
 2. **Unblocks.** Blocked stories, grouped by what is at the root of each blocker chain: a story to start or finish, someone to ask, green PRs to get reviewed, or blockers outside your view to check.
 3. **New work.** Your unstarted stories, in your ticket queue order.
 
+Above the steps, **All**, **Needs you**, **Unblocks**, **New work** and **In progress** choose what to show; the summary cards do the same. **All** shows every step, then the stories you have started that need nothing from you right now (in review, waiting for CI, or no pull request yet). When an epic is selected, the summary cards count that epic, with the overall total beside each number.
+
 The first step is shown as **Now**, with the reason it comes first and a button for its next action (for example *Fix with agent*, which opens a new Claude session with a suggested prompt, linked to the story). **Mark done** hides a step until anything about it changes; **Skip for now** moves it to the end. Both are kept in this browser only.
 
 Shortcut and GitHub refresh in the background every 5 minutes while a dashboard tab is open, and every 15 minutes otherwise; change the interval in **Settings → Workspaces**. When you come back to the tab and the data is more than 2 minutes old, it refreshes straight away. The Focus heading shows when the data was last updated, with **Refresh now**.

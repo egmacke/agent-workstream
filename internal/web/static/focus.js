@@ -75,6 +75,7 @@ function visibleSteps() {
   const done = store('focus.done', {}), skip = store('focus.skip', {});
   let steps = X.data.steps.filter((s) => !done[s.key]);
   if (X.epic) steps = steps.filter((s) => s.epics.includes(X.epic));
+  if (X.filter === 'moving') return [];
   if (X.filter) steps = steps.filter((s) => s.kind === X.filter);
   // Work an agent is already doing goes after work nobody has picked up.
   const kept = steps.filter((s) => !skip[s.key]);
@@ -92,6 +93,30 @@ function updated() {
   const when = si.running ? 'Refreshing…' : si.at ? `Updated ${C.ago(si.at)}` : 'Not synced yet';
   return `<span class="fx-upd${si.error ? ' err' : ''}" title="Shortcut and GitHub refresh every few minutes, and when you come back to this tab.">${esc(when)}${si.error ? ' · a source failed' : ''}
     <button type="button" class="linkish" data-fsync ${si.running ? 'disabled' : ''}>Refresh now</button></span>`;
+}
+
+// Always-visible filter: All shows every step plus work in progress.
+function filterBar(d) {
+  const inScope = (list) => (X.epic ? list.filter((x) => (x.epics || [x.epic]).includes(X.epic)) : list);
+  const done = store('focus.done', {});
+  const steps = inScope(d.steps.filter((s) => !done[s.key]));
+  const moving = inScope(d.moving || []);
+  const opts = [['', 'All', steps.length + moving.length], ['need', 'Needs you', steps.filter((s) => s.kind === 'need').length],
+    ['blocked', 'Unblocks', steps.filter((s) => s.kind === 'blocked').length], ['next', 'New work', steps.filter((s) => s.kind === 'next').length],
+    ['moving', 'In progress', moving.length]];
+  return `<div class="fx-filters" role="group" aria-label="Show">${opts.map(([k, l, n]) =>
+    `<button type="button" data-ffilter="${k}" aria-pressed="${X.filter === k}">${l} <span class="fx-n">${n}</span></button>`).join('')}</div>`;
+}
+
+// Started stories that need nothing from you now: in review, CI running, being built.
+function movingList(d) {
+  const list = (d.moving || []).filter((m) => !X.epic || m.epic === X.epic);
+  if (!list.length) return X.filter === 'moving' ? '<p class="empty">Nothing in progress that is waiting on someone else.</p>' : '';
+  return `<h2 class="fx-h">In progress, nothing needed from you</h2>
+    <ul class="fx-moving">${list.map((m) => `<li><button type="button" class="fx-mv" data-fitem="${esc(m.id)}">
+      <span class="chip mono${m.agent ? ' on ' + m.agent : ''}">${m.agent ? '<span class="fx-agent-dot" aria-hidden="true"></span>' : ''}${esc(m.ref)}</span>
+      <span class="fx-mv-t">${esc(m.title)}</span>
+      <span class="fx-mv-w faint">${esc([m.state, m.why].filter(Boolean).join(' · '))}${X.epic ? '' : ` · ${esc(epicName(m.epic))}`}</span></button></li>`).join('')}</ul>`;
 }
 
 // One click back into any live or recently ended session.
@@ -124,14 +149,19 @@ function render() {
   const firstStart = shown.findIndex((x) => x.starts);
   const ep = X.epic ? d.epics.find((e) => e.id === X.epic) : null;
 
-  const stat = (key, label, value, hint, cls) => {
-    const inner = `<span class="fx-stat-l">${label}</span><span class="fx-stat-v">${esc(value)}</span><span class="fx-stat-h">${esc(hint)}</span>`;
+  // In an epic the big number is the epic's; the overall total stays underneath.
+  const stat = (key, label, value, hint, cls, total) => {
+    const inner = `<span class="fx-stat-l">${label}</span><span class="fx-stat-v">${esc(value)}${total !== undefined ? `<span class="fx-stat-t"> of ${esc(total)}</span>` : ''}</span><span class="fx-stat-h">${esc(hint)}</span>`;
     return key ? `<button type="button" class="fx-stat ${cls}" data-ffilter="${key}" aria-pressed="${X.filter === key}">${inner}</button>` : `<div class="fx-stat ${cls}">${inner}</div>`;
   };
+  const here = ep ? ep.counts.need + ep.counts.moving : 0;
+  const needSteps = d.steps.filter((x) => x.kind === 'need').length;
   const stats = ep
-    ? [stat('need', 'Needs you', ep.counts.need, 'checks, conflicts, reviews', 'need'), stat('blocked', 'Blocked', ep.counts.blocked, 'stories', 'blocked'),
-      stat('next', 'To do', ep.counts.todo, 'not started', 'next'), stat('', 'Room', full ? 'Full' : s.limit - s.in_flight, 'across all epics', full ? 'need' : 'ok')]
-    : [stat('need', 'Needs you', s.need, 'checks, conflicts, reviews', 'need'), stat('blocked', 'Blocked', s.blocked, `by ${s.blocked_roots} thing${s.blocked_roots === 1 ? '' : 's'}`, 'blocked'),
+    ? [stat('need', 'Needs you', ep.counts.need, 'in this epic', 'need', s.need),
+      stat('blocked', 'Blocked', ep.counts.blocked, 'in this epic', 'blocked', s.blocked),
+      stat('next', 'Ready', ep.counts.todo, 'in this epic', 'next', s.ready),
+      stat('', 'Room', full ? 'Full' : s.limit - s.in_flight, `${here} of your ${s.in_flight_stories} started stories are here`, full ? 'need' : 'ok')]
+    : [stat('need', 'Needs you', s.need, `stories, in ${needSteps} step${needSteps === 1 ? '' : 's'}`, 'need'), stat('blocked', 'Blocked', s.blocked, `by ${s.blocked_roots} thing${s.blocked_roots === 1 ? '' : 's'}`, 'blocked'),
       stat('next', 'Ready', s.ready, 'yours, not started', 'next'), stat('', 'Room', full ? 'Full' : s.limit - s.in_flight, `${s.in_flight} in flight · limit ${s.limit}`, full ? 'need' : 'ok')];
 
   let n = 0;
@@ -157,8 +187,10 @@ function render() {
       <div class="fx-stats" role="group" aria-label="Summary">${stats.join('')}</div>
       ${sessionStrip(d.sessions || [])}
       <div class="fx-hrow"><h2 class="fx-h">${ep ? 'Focus in this epic' : 'Your focus, in order'}</h2>${updated()}</div>
-      <p class="fx-sub faint">${X.filter ? 'Filtered. Select the card again to see the full order.' : ep ? 'Same order as the full list, limited to this epic. Capacity counts all your work.' : 'Finish what is in flight, then clear blockers, then start new work. Mark a step done and the next one moves up.'}</p>
-      ${rows.length ? `<ol class="fx-steps">${rows.join('')}</ol>` : `<p class="empty">Nothing here needs you.${X.epic || X.filter ? ' <button type="button" class="linkish" data-epic="">Back to everything</button>' : ''}</p>`}
+      ${filterBar(d)}
+      <p class="fx-sub faint">${X.filter ? 'Filtered. Choose All to see everything again.' : ep ? 'Same order as the full list, limited to this epic. Capacity counts all your work.' : 'Finish what is in flight, then clear blockers, then start new work. Mark a step done and the next one moves up.'}</p>
+      ${rows.length ? `<ol class="fx-steps">${rows.join('')}</ol>` : X.filter === 'moving' ? '' : `<p class="empty">Nothing here needs you.${X.epic || X.filter ? ' <button type="button" class="linkish" data-ffilter="">Show all</button>' : ''}</p>`}
+      ${!X.filter || X.filter === 'moving' ? movingList(d) : ''}
       ${steps.length > SHOW ? `<button type="button" class="linkish fx-more" data-fmore>${X.all ? 'Show fewer' : `Show ${steps.length - SHOW} more`}</button>` : ''}
     </section></div>`;
   // Bar widths through CSSOM (CSP forbids style attributes).
@@ -252,7 +284,7 @@ async function onClick(e) {
     return;
   }
   if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.all = false; render(); $(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`)?.focus(); return; }
-  if (ds.ffilter) { X.filter = X.filter === ds.ffilter ? '' : ds.ffilter; render(); $(`#focus-view [data-ffilter="${ds.ffilter}"]`)?.focus(); return; }
+  if ('ffilter' in ds) { X.filter = X.filter === ds.ffilter ? '' : ds.ffilter; render(); $(`#focus-view .fx-filters [data-ffilter="${ds.ffilter}"]`)?.focus(); return; }
   if ('fmore' in ds) { X.all = !X.all; render(); return; }
   if (ds.fitem) { C.openItem(ds.fitem); return; }
   if (ds.fsess) { C.openSession(ds.fsess); return; }

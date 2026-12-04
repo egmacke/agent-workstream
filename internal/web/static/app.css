@@ -440,3 +440,13 @@ body.drawer-wide.drawer-open main { margin-right: min(1375px, 100vw); }
 .fx-hrow .fx-h { margin-right: auto; }
 .fx-upd { font-size: 12.5px; color: var(--faint); display: inline-flex; gap: 8px; align-items: baseline; }
 .fx-upd.err { color: var(--bad); }
+.fx-stat-t { font-size: 14px; font-weight: 500; color: var(--faint); }
+.fx-filters { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 4px; }
+.fx-filters button { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px; color: var(--muted); }
+.fx-filters button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.fx-filters button[aria-pressed="true"] .fx-n { color: inherit; }
+.fx-moving { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 2px; }
+.fx-mv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; width: 100%; text-align: left; border: 0; background: transparent; padding: 7px 8px; border-radius: var(--r); cursor: pointer; }
+.fx-mv:hover, .fx-mv:focus-visible { background: var(--panel-2); }
+.fx-mv-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-mv-w { grid-column: 2; font-size: 12.5px; }
