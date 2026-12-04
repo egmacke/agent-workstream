@@ -233,9 +233,36 @@ function gateRow(s) {
     </div></li>`;
 }
 
+// Names where a link goes: "synap#402 on GitHub", "sc-123 in Shortcut".
+function linkLabel(url) {
+  let u;
+  try { u = new URL(url); } catch { return 'link'; }
+  let m;
+  if (u.hostname === 'github.com' && (m = u.pathname.match(/^\/[^/]+\/([^/]+)\/(?:pull|issues)\/(\d+)/))) return `${m[1]}#${m[2]} on GitHub`;
+  if (u.hostname === 'github.com') return 'GitHub';
+  if (/shortcut\.com$/.test(u.hostname)) {
+    if ((m = u.pathname.match(/\/story\/(\d+)/))) return `sc-${m[1]} in Shortcut`;
+    if ((m = u.pathname.match(/\/epic\/(\d+)/))) return `the epic in Shortcut`;
+    return 'Shortcut';
+  }
+  if (/notion\.(so|site)$/.test(u.hostname)) return 'the page in Notion';
+  return u.hostname;
+}
+
+// The primary button says exactly what it does.
+function actLabel(st) {
+  const [label, kind] = ACT[st.code] || ['Open', 'url'];
+  if (kind === 'url' && C.safeURL(st.url)) return [`Open ${linkLabel(st.url)} ↗`, `Opens ${st.url} in a new tab`];
+  if (kind === 'item' && st.items[0]) return [`Show ${st.items[0].ref.split(' · ')[0]} details`, 'Opens the details panel here'];
+  if (kind === 'session') return ['Open agent session', 'Opens the session waiting for you'];
+  if (kind === 'agent') return [label + '…', 'Opens the new-session dialog with a suggested prompt and checkout; it starts after 5 seconds unless you touch it'];
+  if (kind === 'cleanup') return [label + '…', 'Opens a dialog to keep or remove each worktree'];
+  return [label, ''];
+}
+
 function stepRow(st, n, now, below, last) {
   const k = KIND[st.kind] || KIND.need;
-  const [label] = ACT[st.code] || ['Open', 'url'];
+  const [label, tip] = actLabel(st);
   const epics = st.epics.filter((e) => e !== X.epic && e !== 'none');
   const etags = X.epic ? '' : epics.map((e) => {
     const i = X.data.epics.findIndex((x) => x.id === e);
@@ -256,8 +283,8 @@ function stepRow(st, n, now, below, last) {
       ${st.first ? `<p class="fx-first"><strong>Why first:</strong> ${esc(st.first)}</p>` : ''}
       ${chips ? `<div class="fx-chips">${chips}</div>` : ''}
       <div class="fx-acts">
-        ${taken ? `<button type="button" class="btn primary" data-fsess="${esc(st.agents[0].session_id)}">Open agent</button>` : `<button type="button" class="btn primary" data-fact="${esc(st.key)}">${label}</button>`}
-        ${kind === 'agent' && hasURL ? `<a class="btn" href="${esc(st.url)}" target="_blank" rel="noopener">Open</a>` : ''}
+        ${taken ? `<button type="button" class="btn primary" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : `<button type="button" class="btn primary" data-fact="${esc(st.key)}" title="${esc(tip)}">${esc(label)}</button>`}
+        ${kind === 'agent' && hasURL ? `<a class="btn" href="${esc(st.url)}" target="_blank" rel="noopener" title="Opens ${esc(st.url)} in a new tab">Open ${esc(linkLabel(st.url))} ↗</a>` : ''}
         <button type="button" class="btn" data-fdone="${esc(st.key)}">Mark done</button>
         <button type="button" class="btn" data-fskip="${esc(st.key)}">Skip for now</button>
       </div></div></li>`;
@@ -265,7 +292,7 @@ function stepRow(st, n, now, below, last) {
   return `<li class="fx-step${below ? ' below' : ''}${taken ? ' taken' : ''}">${rail}<div class="fx-row">
     <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span>${agentBadge(st)}<span class="fx-title">${esc(st.title)}</span></div>
       <p class="fx-why">${part}${esc(st.why)}</p>${etags ? `<div class="fx-tags">${etags}</div>` : ''}</div>
-    ${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}">Open agent</button>` : `<button type="button" class="btn" data-ffocus="${esc(st.key)}">${below ? 'Start anyway' : 'Do this now'}</button>`}</div></li>`;
+    ${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : `<button type="button" class="btn" data-ffocus="${esc(st.key)}" title="Moves this step to the top, as Now">${below ? 'Start anyway' : 'Do this now'}</button>`}</div></li>`;
 }
 
 // ------------------------------------------------------------------ events
