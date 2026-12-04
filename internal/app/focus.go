@@ -80,7 +80,9 @@ type FocusSummary struct {
 	Blocked       int `json:"blocked"`
 	BlockedRoots  int `json:"blocked_roots"`
 	Ready         int `json:"ready"`
-	InFlight      int `json:"in_flight"`
+	InFlight      int `json:"in_flight"`         // work items in flight: a PR stack counts once
+	InFlightStory int `json:"in_flight_stories"` // started stories, counted one by one
+	Stacks        int `json:"stacks"`            // stacks of two or more stories among them
 	Limit         int `json:"limit"`
 	AgentsRunning int `json:"agents_running"`
 	AgentSlots    int `json:"agent_slots"`
@@ -224,6 +226,51 @@ func (fc *focusCtx) stackedAbove(prID string) int {
 	return n
 }
 
+// inFlightUnits counts my started stories for the WIP limit, with every
+// stack of pull requests (GitHub base branches, as stk builds them)
+// counting once however many layers it has. It also returns how many
+// stacks hold two or more stories.
+func (fc *focusCtx) inFlightUnits(stories []core.Item) (units, stacks int) {
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(x string) string {
+		if p, ok := parent[x]; ok && p != x {
+			r := find(p)
+			parent[x] = r
+			return r
+		}
+		parent[x] = x
+		return x
+	}
+	union := func(a, b string) { parent[find(a)] = find(b) }
+	var started []string
+	for _, it := range stories {
+		if !fc.mine[it.ID] || it.StateType != core.StateStarted {
+			continue
+		}
+		started = append(started, it.ID)
+		find(it.ID)
+		for _, pr := range fc.openPRs(it.ID) {
+			union(it.ID, pr.ID)
+			for _, l := range fc.d.out[pr.ID] {
+				if l.Kind == core.LinkStackedOn {
+					union(pr.ID, l.Dst)
+				}
+			}
+		}
+	}
+	size := map[string]int{}
+	for _, id := range started {
+		size[find(id)]++
+	}
+	for _, n := range size {
+		if n > 1 {
+			stacks++
+		}
+	}
+	return len(size), stacks
+}
+
 func stepKey(kind, code string, ids []string) string {
 	s := append([]string{}, ids...)
 	sort.Strings(s)
@@ -289,9 +336,7 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		b := "todo"
 		if it.StateType == core.StateStarted {
 			b = "moving"
-			if it.StateType == core.StateStarted {
-				f.Summary.InFlight++
-			}
+			f.Summary.InFlightStory++
 		}
 		for _, pr := range fc.openPRs(it.ID) {
 			act := core.PRAction(pr, me, d.itemBasis(pr))
@@ -316,6 +361,8 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			}
 		}
 	}
+
+	f.Summary.InFlight, f.Summary.Stacks = fc.inFlightUnits(stories)
 
 	var steps []FocusStep
 	add := func(s FocusStep) {

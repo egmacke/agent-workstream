@@ -111,7 +111,7 @@ The **Focus** view opens by default. It is one ordered list of what to do next, 
 
 The first step is shown as **Now**, with the reason it comes first and a button for its next action (for example *Fix with agent*, which opens a new Claude session with a suggested prompt, linked to the story). **Mark done** hides a step until anything about it changes; **Skip for now** moves it to the end. Both are kept in this browser only.
 
-A **capacity line** separates steps that start new work. It appears when your stories in flight reach your limit (8 by default; change it with − and +).
+A **capacity line** separates steps that start new work. It appears when your work in flight reaches your limit (8 by default; change it with − and +). Each started story counts once, except that a stack of pull requests (branches based on one another, as GitHub and stk build them) counts once however many layers it has.
 
 The left column lists the epics you have open stories in. Select one to see only its steps. Drag the epics, or use ↑, ↓ and **Make primary**, to set your priority: blocker and new-work steps follow this order, so your first epic is your primary focus. Fixes to work already in flight always come first. The order is stored locally. **Map** opens an epic's constellation. **Include unassigned stories in these epics** adds stories nobody owns as new work.
 
