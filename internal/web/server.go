@@ -151,6 +151,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/sessions/close", s.sessionClose)
 	post("/api/sessions/decide", s.sessionDecide)
 	post("/api/sessions/clear-content", s.clearContent)
+	post("/api/sessions/resume-pending", s.sessionResumePending)
 	post("/api/environments", s.saveEnvironment)
 	post("/api/environments/delete", s.deleteEnvironment)
 	post("/api/environments/test", s.testEnvironment)
@@ -930,4 +931,10 @@ func selfRSSKB() int64 {
 		}
 	}
 	return 0
+}
+
+// POST /api/sessions/resume-pending: resume sessions a restart cut off
+// mid-task. The browser calls it when the dashboard loads.
+func (s *Server) sessionResumePending(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.App.Claude.ResumePending())
 }

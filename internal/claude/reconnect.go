@@ -114,6 +114,8 @@ func (m *Manager) hostRestarted(env core.Environment) {
 		m.markInterrupted(id, "the host restarted")
 		if working && s.SessionID != "" && env.SSH != nil && env.SSH.AutoResume && m.mayAutoResume(id) {
 			resume = append(resume, s)
+		} else if working {
+			m.notePendingResume(s, "the host restarted")
 		}
 	}
 	m.log.Warn("remote host restarted; its dashboard sessions ended", "env", env.ID, "sessions", len(ids), "auto_resume", len(resume))

@@ -46,10 +46,11 @@ type Config struct {
 
 // Manager owns session discovery, liveness and control.
 type Manager struct {
-	cfg    Config
-	st     *store.Store
-	log    *slog.Logger
-	Notify func()
+	cfg      Config
+	st       *store.Store
+	log      *slog.Logger
+	resumeMu sync.Mutex // guards the resume_pending setting
+	Notify   func()
 	// Watching reports whether a browser tab is visible (adapts poll rate).
 	Watching func() bool
 	// Environments returns enabled execution environments.
@@ -371,6 +372,9 @@ func (m *Manager) cleanupOrphans() {
 		if strings.Contains(s.ID, ":starting-") {
 			m.st.DeleteSession(s.ID)
 			continue
+		}
+		if wasWorking(s) {
+			m.notePendingResume(s, "a dashboard restart")
 		}
 		s.Kind, s.Controllable = "history", false
 		s.ControlReason = "Dashboard restarted; the controlled process ended. Resume to continue."

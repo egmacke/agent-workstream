@@ -88,6 +88,7 @@ async function boot() {
   S.flowReady = true;
   connectEvents();
   checkWorkEnvs();
+  resumeInterrupted();
   oauthReturn();
   if (!S.boot.workspaces.length) openSettings('workspaces');
   else if (S.boot.setup_needed && !location.hash) openSetup();
@@ -1233,6 +1234,16 @@ function autoStart(form, secs) {
     stop();
     form.requestSubmit();
   }, 1000);
+}
+
+// Sessions a dashboard restart cut off mid-task carry on when the page loads.
+async function resumeInterrupted() {
+  let r;
+  try { r = await api('/api/sessions/resume-pending', {}); } catch { return; }
+  const n = r.resumed.length, f = r.failed.length;
+  if (!n && !f) return;
+  toast(`${n ? `Resumed ${n} session${n === 1 ? '' : 's'} interrupted by a restart` : ''}${n && f ? '; ' : ''}${f ? `${f} could not resume (see the session)` : ''}`, !!f);
+  await loadOverview();
 }
 
 // ---------------------------------------------------------------- worktrees left by finished sessions
