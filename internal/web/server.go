@@ -104,6 +104,7 @@ func (s *Server) buildMux() *http.ServeMux {
 
 	get("/api/bootstrap", s.bootstrap)
 	get("/api/overview", s.overview)
+	get("/api/focus", s.focus)
 	get("/api/flow", s.flow)
 	get("/api/constellation", s.constellation)
 	get("/api/item", s.item)
@@ -133,6 +134,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/workstreams", s.saveWorkstream)
 	post("/api/workstreams/delete", s.deleteWorkstream)
 	post("/api/sync", s.sync)
+	post("/api/focus/priority", s.focusPriority)
+	post("/api/focus/limits", s.focusLimits)
 	post("/api/queue/order", s.queueOrder)
 	post("/api/queue/flags", s.queueFlags)
 	post("/api/links", s.link)

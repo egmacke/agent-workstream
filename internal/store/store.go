@@ -557,6 +557,13 @@ func (s *Store) Queue(queue string) (map[string]QueueEntry, error) {
 	return out, rows.Err()
 }
 
+// ClearQueue removes every entry of a queue.
+func (s *Store) ClearQueue(queue string) error {
+	_, err := s.DB.Exec(`DELETE FROM queue WHERE queue=?`, queue)
+	s.Bump()
+	return err
+}
+
 // SetQueueOrder stores an explicit order for the given items (rank = index).
 func (s *Store) SetQueueOrder(queue, ws string, ids []string) error {
 	tx, err := s.DB.Begin()

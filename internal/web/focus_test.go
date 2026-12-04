@@ -1,0 +1,26 @@
+package web
+
+import "testing"
+
+func TestFocusRoutes(t *testing.T) {
+	h := testServer(t)
+	ok := map[string]string{"X-Agent-Tracker": "1"}
+	origin := "http://127.0.0.1:7788"
+	cases := []struct {
+		name, method, path, origin, body string
+		hdr                              map[string]string
+		want                             int
+	}{
+		{"read focus", "GET", "/api/focus", "", "", nil, 200},
+		{"save priority", "POST", "/api/focus/priority", origin, `{"ids":["shortcut:w:epic:1","shortcut:w:epic:2"]}`, ok, 200},
+		{"priority cross origin", "POST", "/api/focus/priority", "http://evil.example", `{"ids":[]}`, ok, 403},
+		{"bad priority", "POST", "/api/focus/priority", origin, `{"ids":[""]}`, ok, 400},
+		{"save limits", "POST", "/api/focus/limits", origin, `{"wip":6,"agents":2}`, ok, 200},
+		{"bad limits", "POST", "/api/focus/limits", origin, `{"wip":-1}`, ok, 400},
+	}
+	for _, c := range cases {
+		if got := do(h, c.method, "127.0.0.1:7788", c.path, c.origin, c.hdr, c.body); got != c.want {
+			t.Errorf("%s: got %d want %d", c.name, got, c.want)
+		}
+	}
+}

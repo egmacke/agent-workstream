@@ -84,7 +84,7 @@ async function boot() {
   S.ws = sel.workspace && (sel.workspace === 'all' || S.boot.workspaces.some((w) => w.id === sel.workspace)) ? sel.workspace : (S.boot.workspaces.length > 1 ? 'all' : (S.boot.workspaces[0]?.id || 'all'));
   S.stream = sel.workstream || '';
   renderSwitcher();
-  initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws });
+  initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws, toast, openItem, openSession, openNewSession, showView: (v, o) => showView(v, o) });
   await loadOverview();
   const ep = location.hash.match(/^#epic=(.+)$/);
   await showView(ep ? 'const' : currentView(), ep ? { id: decodeURIComponent(ep[1]) } : {});
@@ -870,7 +870,7 @@ async function renderSettingsTab(tab) {
     const d = await api('/api/diagnostics');
     el.innerHTML = `<pre class="mono">${esc(JSON.stringify(d, null, 2))}</pre>`;
   } else if (tab === 'keys') {
-    el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['v', 'Switch between flow and list views'], ['j / k', 'Move selection in a list'],
+    el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['v', 'Switch between focus and list views'], ['j / k', 'Move selection in a list'],
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['Alt+↑ / Alt+↓', 'Reorder queue item'], ['p', 'Pin / unpin queue item'], ['d', 'Defer queue item one week'], ['r', 'Refresh all sources'],
       ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
@@ -1268,7 +1268,7 @@ document.addEventListener('keydown', (e) => {
       if (n) { n.focus(); selectRow(n); }
       break;
     }
-    case 'v': showView(currentView() === 'lists' ? 'flow' : 'lists'); break;
+    case 'v': showView(currentView() === 'lists' ? 'focus' : 'lists'); break;
     case 'r': $('#btn-refresh').click(); break;
     case 't': $('#btn-theme').click(); break;
     case ',': openSettings(); break;
