@@ -84,12 +84,13 @@ async function boot() {
   S.ws = sel.workspace && (sel.workspace === 'all' || S.boot.workspaces.some((w) => w.id === sel.workspace)) ? sel.workspace : (S.boot.workspaces.length > 1 ? 'all' : (S.boot.workspaces[0]?.id || 'all'));
   S.stream = sel.workstream || '';
   renderSwitcher();
-  initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws, toast, openItem, openSession, openNewSession, showView: (v, o) => showView(v, o) });
+  initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws, toast, openItem, openSession, openNewSession, openCleanup, showView: (v, o) => showView(v, o) });
   await loadOverview();
   const ep = location.hash.match(/^#epic=(.+)$/);
   await showView(ep ? 'const' : currentView(), ep ? { id: decodeURIComponent(ep[1]) } : {});
   S.flowReady = true;
   connectEvents();
+  checkWorkEnvs();
   oauthReturn();
   if (!S.boot.workspaces.length) openSettings('workspaces');
   else if (S.boot.setup_needed && !location.hash) openSetup();
@@ -580,6 +581,7 @@ async function refreshSession(full = false) {
     ${done.length ? `<h3>Recent decisions</h3>${done.map((r) => requestCard(r, false)).join('')}` : ''}
     ${(s.children || []).length ? `<h3>Subagents</h3><div class="list">${s.children.map((c) => sessionRow(c, true)).join('')}</div>` : ''}
     </details>
+    ${(S.weList || []).some((w) => w.session_id === s.id) ? `<div class="we-card"><strong>This session left ${S.weList.filter((w) => w.session_id === s.id).length === 1 ? 'a worktree' : 'worktrees'} behind.</strong> Keep for reuse, or clean up? <button class="btn small primary" type="button" id="we-open">Keep or clean up…</button></div>` : ''}
     <div class="console" id="console" aria-label="Agent console">
       <div id="transcript" aria-live="off">${prevT}${tx}</div>
       ${!prevT && !tx ? (s.last_output ? consoleLine({ kind: 'assistant', text: s.last_output }) : '<div class="t faint">No output captured for this session.</div>') : ''}
@@ -594,6 +596,7 @@ async function refreshSession(full = false) {
         ${s.handoff_cmd ? `<br>Terminal handoff: <code>${esc(s.handoff_cmd)}</code> <button class="small" data-copy="${esc(s.handoff_cmd)}">copy</button>` : ''}
         ${s.session_id && !s.live && s.provider !== 'demo' ? `<br><button class="small" data-resume="${esc(s.session_id)}" data-cwd="${esc(s.cwd)}">Resume here (dashboard control)…</button>` : ''}</div>`}`;
   $('#sd-more').ontoggle = (e) => { S.sessionDetailsOpen = e.target.open; };
+  $('#we-open') && ($('#we-open').onclick = () => openCleanup(s.id));
   const t = $('#console');
   if (t && atBottom) t.scrollTop = t.scrollHeight;
   const c2 = $('#composer-text');
@@ -757,6 +760,7 @@ function connectEvents() {
     S.refetchTimer = setTimeout(() => {
       loadOverview();
       if (S.drawer?.type === 'session') refreshSession(false);
+      checkWorkEnvs();
     }, 250);
   });
   es.onerror = () => { if (es.readyState === EventSource.CLOSED) { S.es = null; setTimeout(connectEvents, 5000); } };
@@ -1284,6 +1288,63 @@ function autoStart(form, secs) {
     stop();
     form.requestSubmit();
   }, 1000);
+}
+
+// ---------------------------------------------------------------- worktrees left by finished sessions
+// Asks once per page when a session ends and leaves a new worktree behind.
+async function checkWorkEnvs() {
+  clearTimeout(checkWorkEnvs.t);
+  checkWorkEnvs.t = setTimeout(async () => {
+    let r;
+    try { r = await api('/api/workenvs'); } catch { return; }
+    const list = r.workenvs || [];
+    const first = !S.weSeen;
+    S.weSeen = S.weSeen || new Set();
+    const fresh = list.filter((w) => !S.weSeen.has(w.path));
+    list.forEach((w) => S.weSeen.add(w.path));
+    const changed = JSON.stringify((S.weList || []).map((w) => w.path)) !== JSON.stringify(list.map((w) => w.path));
+    S.weList = list;
+    if (changed && S.drawer?.type === 'session') refreshSession(false);
+    if (first || !fresh.length) return;
+    if ($('#modal').hidden && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) openCleanup(fresh[0].session_id);
+    else toast(`A finished session left ${fresh.length === 1 ? 'a worktree' : fresh.length + ' worktrees'} behind. See Focus to keep or clean up.`);
+  }, 1500);
+}
+
+async function openCleanup(sessionId = '') {
+  let r;
+  try { r = await api('/api/workenvs?detail=1' + (sessionId ? '&session=' + encodeURIComponent(sessionId) : '')); } catch (e) { toast(e.message, true); return; }
+  let list = r.workenvs || [];
+  if (!list.length && sessionId) { openCleanup(); return; }
+  const render = () => {
+    if (!list.length) { closeModal(); toast('All worktrees sorted'); return; }
+    openModal('Keep or clean up worktrees', `<p class="faint">These worktrees were created while a session ran, and the session has ended. Keep one as a checkout to start future work there, or remove it. Removing runs <code>git worktree remove</code>: the branch and its commits stay, and git refuses if there are uncommitted changes.</p>
+      <ul class="we-list">${list.map((w, i) => `<li>
+        <div class="ck-main"><b>${esc(w.path.split('/').pop())}</b> <span class="mono faint">${esc(w.path)}</span></div>
+        <div class="ck-meta">${[w.repo, w.branch && '⎇ ' + w.branch].filter(Boolean).map((x) => `<span class="basis">${esc(x)}</span>`).join(' ')}
+          ${w.dirty ? '<span class="st warn">uncommitted changes</span>' : w.dirty === false ? '<span class="st ok">clean</span>' : ''}
+          <span class="faint">from ${esc(w.session_name || w.session_id)} · ${esc(ago(w.created))}</span></div>
+        ${w.changes ? `<details><summary class="faint">Changes</summary><pre class="mono">${esc(w.changes)}</pre></details>` : ''}
+        <div class="line we-acts"><label class="sr" for="we-name-${i}">Name</label><input type="text" id="we-name-${i}" value="${esc(w.path.split('/').pop())}" placeholder="Name">
+          <button class="btn primary small" type="button" data-we="keep" data-i="${i}">Keep as checkout</button>
+          <button class="btn danger small" type="button" data-we="remove" data-i="${i}" ${w.dirty ? 'disabled title="Commit or stash the changes first, or keep it"' : ''}>Remove</button>
+          <button class="btn small" type="button" data-we="dismiss" data-i="${i}">Leave it, don't ask again</button></div></li>`).join('')}</ul>`);
+    $$('[data-we]').forEach((b) => {
+      b.onclick = async () => {
+        const w = list[+b.dataset.i], action = b.dataset.we;
+        if (action === 'remove' && !confirm(`Remove the worktree at ${w.path}? The branch ${w.branch || ''} and its commits stay.`)) return;
+        b.disabled = true;
+        try {
+          await api('/api/workenvs', { action, env: w.env, path: w.path, label: action === 'keep' ? $(`#we-name-${b.dataset.i}`).value.trim() : '' });
+          toast(action === 'keep' ? 'Saved as a checkout' : action === 'remove' ? 'Worktree removed' : 'Left as it is');
+          list = list.filter((x) => x !== w);
+          S.weList = (S.weList || []).filter((x) => x.path !== w.path);
+          render();
+        } catch (e) { toast(e.message, true); b.disabled = false; }
+      };
+    });
+  };
+  render();
 }
 
 // "Where" picker: saved checkouts ranked for the item being picked up.

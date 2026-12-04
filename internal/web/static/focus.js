@@ -30,6 +30,7 @@ const ACT = {
   assign: ['Open in Shortcut', 'url'],
   ask: ['Open in Shortcut', 'url'],
   check: ['Open story', 'item'],
+  cleanup: ['Keep or clean up', 'cleanup'],
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -257,6 +258,7 @@ function runStep(st) {
   if (!st) return;
   const [, kind] = ACT[st.code] || ['', 'url'];
   if (kind === 'session' && st.session_id) { C.openSession(st.session_id); return; }
+  if (kind === 'cleanup') { C.openCleanup(); return; }
   if (kind === 'agent') { C.openNewSession({ prompt: st.prompt || st.title, link: st.link || '' }); return; }
   if (kind === 'item' && st.items[0]) { C.openItem(st.items[0].id); return; }
   if (C.safeURL(st.url)) window.open(st.url, '_blank', 'noopener');

@@ -397,3 +397,11 @@ body.drawer-wide.drawer-open main { margin-right: min(1375px, 100vw); }
 .con-hint { font-size: 12px; margin-top: 5px; }
 .ns-go.counting { background-image: linear-gradient(to right, rgb(255 255 255 / .22) calc(var(--left, 1) * 100%), transparent 0); }
 #ns-prompt { resize: vertical; min-height: 60px; }
+
+/* worktrees left by finished sessions */
+.we-card { border: 1px solid var(--warn); background: var(--warn-bg); border-radius: var(--r); padding: 10px 12px; margin-bottom: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.we-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.we-list > li { border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 6px; }
+.we-list .ck-meta { justify-content: flex-start; align-items: center; }
+.we-list pre { margin: 4px 0 0; white-space: pre-wrap; }
+.we-acts input { width: 12em; }

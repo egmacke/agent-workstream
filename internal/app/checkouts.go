@@ -33,7 +33,7 @@ type CheckoutView struct {
 	Branch  string   `json:"branch,omitempty"` // current branch (local only)
 	Missing bool     `json:"missing,omitempty"`
 	Unsaved bool     `json:"unsaved,omitempty"` // not a saved checkout: where earlier work ran
-	Busy    []string `json:"busy,omitempty"` // ids of live sessions running in it
+	Busy    []string `json:"busy,omitempty"`    // ids of live sessions running in it
 	Score   int      `json:"score"`
 	Why     []string `json:"why,omitempty"`
 	prev    *prevUse

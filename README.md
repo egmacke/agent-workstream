@@ -121,6 +121,8 @@ Agents you start from a step can run in a checkout you already have. In **Settin
 
 When you start an agent, the **Where** list shows your checkouts with their repository and current branch. The best match for the story or PR is selected: a checkout on the PR's branch, or on a branch that names the story (for example `sc-1234-...`), ranks first. Then come checkouts of the PR's repository, then those of the workspace's repositories. A checkout where an agent is already running ranks lower. The place where the last session for the same story or epic ran beats all of these; if it is not a saved checkout, it is offered anyway, marked *not saved*. **Other directory…** keeps the free-form environment and directory fields. When the prompt was filled in for you and a checkout is selected, the session starts by itself after 5 seconds; the Start button counts down. Any click, key press or edit in the dialog stops the countdown. Branch and repository are read from the `.git` files; git is not run.
 
+When a session ends and a git worktree was created while it ran (by the agent, by Claude Code's worktree tools, or by hand), the dashboard asks what to do with it. **Keep as checkout** saves it for future work. **Remove** runs `git worktree remove`; the branch and its commits stay, and git refuses if there are uncommitted changes. **Leave it, don't ask again** stops asking. The question opens once when the session ends; after that it waits as a Focus step and on the session's panel. Only local environments are checked, for sessions that ended in the last 14 days.
+
 New sessions start in Claude Code's `auto` permission mode by default: routine actions are approved by its classifier, and risky ones still come to you.
 
 ### Lists

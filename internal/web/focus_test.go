@@ -21,6 +21,9 @@ func TestFocusRoutes(t *testing.T) {
 		{"save no checkouts", "POST", "/api/checkouts", origin, `{"checkouts":[]}`, ok, 200},
 		{"checkout outside roots", "POST", "/api/checkouts", origin, `{"checkouts":[{"env":"nope","path":"/etc"}]}`, ok, 400},
 		{"checkouts cross origin", "POST", "/api/checkouts", "http://evil.example", `{"checkouts":[]}`, ok, 403},
+		{"read workenvs", "GET", "/api/workenvs", "", "", nil, 200},
+		{"remove unknown workenv", "POST", "/api/workenvs", origin, `{"action":"remove","env":"local","path":"/etc"}`, ok, 400},
+		{"workenvs cross origin", "POST", "/api/workenvs", "http://evil.example", `{"action":"dismiss"}`, ok, 403},
 		{"discover unknown env", "POST", "/api/checkouts/discover", origin, `{"env":"nope"}`, ok, 400},
 	}
 	for _, c := range cases {

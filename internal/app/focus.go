@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -370,7 +371,9 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		for _, r := range s.Items {
 			ids = append(ids, r.ID)
 		}
-		s.Key = stepKey(s.Kind, s.Code, ids)
+		if s.Key == "" {
+			s.Key = stepKey(s.Kind, s.Code, ids)
+		}
 		s.order = len(steps)
 		if s.Items == nil {
 			s.Items = []FocusRef{}
@@ -614,6 +617,17 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		sortRows(reviewMe)
 		add(FocusStep{Kind: "need", Code: "review", Title: "Review " + plural2(len(reviewMe), "PR", "PRs") + " waiting on you", Why: "Teammates asked you to review.",
 			First: "Others are blocked on you.", Items: refs(reviewMe), URL: reviewMe[0].pr.URL, weight: 30})
+	}
+
+	// Worktrees that finished sessions created: keep, remove or leave.
+	if pend := a.PendingWorkEnvs("", false); len(pend) > 0 {
+		var paths []string
+		for _, w := range pend {
+			paths = append(paths, w.Path)
+		}
+		why := "Finished sessions left " + plural2(len(pend), "worktree", "worktrees") + " behind: " + joinPaths(paths) + "."
+		add(FocusStep{Kind: "need", Code: "cleanup", Key: stepKey("need", "cleanup", paths), Title: "Keep or clean up " + plural2(len(pend), "worktree", "worktrees") + " from finished sessions",
+			Why: why, First: "Save it for the next task, or remove it while you still remember what it was.", Epics: []string{}, weight: 5})
 	}
 
 	// --- Tier 2: blockers, grouped by root cause.
@@ -980,4 +994,16 @@ func (a *App) SetEpicPriority(ids []string) error {
 	}
 	a.Changed()
 	return nil
+}
+
+func joinPaths(ps []string) string {
+	names := make([]string, 0, 3)
+	for i, p := range ps {
+		if i == 3 {
+			names = append(names, fmt.Sprintf("and %d more", len(ps)-3))
+			break
+		}
+		names = append(names, filepath.Base(p))
+	}
+	return strings.Join(names, ", ")
 }
