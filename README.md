@@ -111,6 +111,8 @@ The **Focus** view opens by default. It is one ordered list of what to do next, 
 
 The first step is shown as **Now**, with the reason it comes first and a button for its next action (for example *Fix with agent*, which opens a new Claude session with a suggested prompt, linked to the story). **Mark done** hides a step until anything about it changes; **Skip for now** moves it to the end. Both are kept in this browser only.
 
+Shortcut and GitHub refresh in the background every 5 minutes while a dashboard tab is open, and every 15 minutes otherwise; change the interval in **Settings → Workspaces**. When you come back to the tab and the data is more than 2 minutes old, it refreshes straight away. The Focus heading shows when the data was last updated, with **Refresh now**.
+
 A **capacity line** separates steps that start new work. It appears when your work in flight reaches your limit (8 by default; change it with − and +). Each started story counts once, except that a stack of pull requests (branches based on one another, as GitHub and stk build them) counts once however many layers it has.
 
 A step that a live agent is already working on says so: **Agent working** in green, or **Agent waits for you** in amber. Its stories are marked, and **Open agent** replaces the start button. Such steps move below work nobody has picked up, and starting a second agent on them asks first. Epics show how many agents are working on them. **Your sessions**, under the summary, has one button per live session and per session that ended in the last day; click one to open it. The **Agents** button in the top bar (or `a`) lists them too. Closing a session's panel never stops the session; open it again from there.

@@ -439,3 +439,7 @@ body.drawer-wide.drawer-open main { margin-right: min(1375px, 100vw); }
 .fx-sess.waiting { border-color: var(--warn); background: var(--warn-bg); } .fx-sess.waiting .fx-agent-dot, .fx-sess.waiting .fx-sess-s { color: var(--warn); }
 .fx-sess.idle .fx-agent-dot { color: var(--idle); animation: none; }
 .fx-sess.ended { border-style: dashed; } .fx-sess.ended .fx-agent-dot { color: var(--faint); animation: none; }
+.fx-hrow { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.fx-hrow .fx-h { margin-right: auto; }
+.fx-upd { font-size: 12.5px; color: var(--faint); display: inline-flex; gap: 8px; align-items: baseline; }
+.fx-upd.err { color: var(--bad); }

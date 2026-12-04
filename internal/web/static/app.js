@@ -84,7 +84,7 @@ async function boot() {
   S.ws = sel.workspace && (sel.workspace === 'all' || S.boot.workspaces.some((w) => w.id === sel.workspace)) ? sel.workspace : (S.boot.workspaces.length > 1 ? 'all' : (S.boot.workspaces[0]?.id || 'all'));
   S.stream = sel.workstream || '';
   renderSwitcher();
-  initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws, toast, openItem, openSession, openNewSession, openCleanup, showView: (v, o) => showView(v, o) });
+  initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws, toast, openItem, openSession, openNewSession, openCleanup, syncInfo, syncNow, showView: (v, o) => showView(v, o) });
   await loadOverview();
   const ep = location.hash.match(/^#epic=(.+)$/);
   await showView(ep ? 'const' : currentView(), ep ? { id: decodeURIComponent(ep[1]) } : {});
@@ -809,8 +809,24 @@ function connectEvents() {
   es.onerror = () => { if (es.readyState === EventSource.CLOSED) { S.es = null; setTimeout(connectEvents, 5000); } };
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { S.es?.close(); S.es = null; } else { connectEvents(); loadOverview(); }
+  if (document.hidden) { S.es?.close(); S.es = null; return; }
+  connectEvents();
+  loadOverview();
+  // Coming back to the tab: refresh Shortcut and GitHub if the data is over 2 minutes old.
+  const si = syncInfo();
+  if (!si.running && (!si.at || Date.now() - new Date(si.at) > 120000)) syncNow(true);
 });
+
+// When Shortcut and GitHub last synced for the current workspace (the older of the two).
+function syncInfo() {
+  const rows = (S.ov?.sync || []).filter((r) => r.enabled && (r.source === 'shortcut' || r.source === 'github') && (S.ws === 'all' || r.workspace === S.ws));
+  const at = rows.map((r) => r.last_success).filter(Boolean).sort()[0] || '';
+  return { at, running: rows.some((r) => r.running), error: rows.some((r) => r.error) };
+}
+
+function syncNow(quiet = false) {
+  return api('/api/sync', { workspace: S.ws }).then(() => { if (!quiet) toast('Refreshing Shortcut and GitHub'); }).catch((e) => { if (!quiet) toast(e.message, true); });
+}
 setInterval(() => { if (!document.hidden && S.ov) loadOverview(); }, 60000); // refresh relative ages and liveness
 
 // ---------------------------------------------------------------- theme

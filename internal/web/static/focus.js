@@ -86,6 +86,14 @@ function busy(st) {
   return !!st.agents?.length && (st.items.length === 0 || st.items.every((r) => r.agent));
 }
 
+// When Shortcut and GitHub data was last refreshed, with a manual refresh.
+function updated() {
+  const si = C.syncInfo();
+  const when = si.running ? 'Refreshing…' : si.at ? `Updated ${C.ago(si.at)}` : 'Not synced yet';
+  return `<span class="fx-upd${si.error ? ' err' : ''}" title="Shortcut and GitHub refresh every few minutes, and when you come back to this tab.">${esc(when)}${si.error ? ' · a source failed' : ''}
+    <button type="button" class="linkish" data-fsync ${si.running ? 'disabled' : ''}>Refresh now</button></span>`;
+}
+
 // One click back into any live or recently ended session.
 function sessionStrip(list) {
   if (!list.length) return '';
@@ -148,7 +156,7 @@ function render() {
         <button type="button" class="btn" data-epic="">All epics</button></div>` : ''}
       <div class="fx-stats" role="group" aria-label="Summary">${stats.join('')}</div>
       ${sessionStrip(d.sessions || [])}
-      <h2 class="fx-h">${ep ? 'Focus in this epic' : 'Your focus, in order'}</h2>
+      <div class="fx-hrow"><h2 class="fx-h">${ep ? 'Focus in this epic' : 'Your focus, in order'}</h2>${updated()}</div>
       <p class="fx-sub faint">${X.filter ? 'Filtered. Select the card again to see the full order.' : ep ? 'Same order as the full list, limited to this epic. Capacity counts all your work.' : 'Finish what is in flight, then clear blockers, then start new work. Mark a step done and the next one moves up.'}</p>
       ${rows.length ? `<ol class="fx-steps">${rows.join('')}</ol>` : `<p class="empty">Nothing here needs you.${X.epic || X.filter ? ' <button type="button" class="linkish" data-epic="">Back to everything</button>' : ''}</p>`}
       ${steps.length > SHOW ? `<button type="button" class="linkish fx-more" data-fmore>${X.all ? 'Show fewer' : `Show ${steps.length - SHOW} more`}</button>` : ''}
@@ -233,7 +241,7 @@ function stepRow(st, n, now, below, last) {
 async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
-  const b = t.closest('[data-epic],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-move],[data-limit],[data-map],[data-unassigned]');
+  const b = t.closest('[data-epic],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
   if (!b) return;
   const ds = b.dataset;
   if ('unassigned' in ds) {
@@ -248,6 +256,7 @@ async function onClick(e) {
   if ('fmore' in ds) { X.all = !X.all; render(); return; }
   if (ds.fitem) { C.openItem(ds.fitem); return; }
   if (ds.fsess) { C.openSession(ds.fsess); return; }
+  if ('fsync' in ds) { b.disabled = true; b.textContent = 'Refreshing…'; C.syncNow(); return; }
   if (ds.map) { C.showView('const', { id: ds.map }); return; }
   if (ds.fdone || ds.fskip) {
     const key = ds.fdone || ds.fskip, name = ds.fdone ? 'focus.done' : 'focus.skip';
