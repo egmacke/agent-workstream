@@ -960,6 +960,13 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			}
 		}
 	}
+	if stkInstalled() {
+		for i := range steps {
+			if h := stkHint(steps[i].Code); h != "" && steps[i].Prompt != "" {
+				steps[i].Prompt += "\n\n" + h
+			}
+		}
+	}
 	f.Steps = steps
 	if f.Steps == nil {
 		f.Steps = []FocusStep{}

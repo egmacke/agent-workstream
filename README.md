@@ -123,6 +123,8 @@ When you start an agent, the **Where** list shows your checkouts with their repo
 
 When a session ends and a git worktree was created while it ran (by the agent, by Claude Code's worktree tools, or by hand), the dashboard asks what to do with it. **Keep as checkout** saves it for future work. **Remove** runs `git worktree remove`; the branch and its commits stay, and git refuses if there are uncommitted changes. **Leave it, don't ask again** stops asking. The question opens once when the session ends; after that it waits as a Focus step and on the session's panel. Only local environments are checked, for sessions that ended in the last 14 days.
 
+When [stk](https://github.com/egmacke/stk) is installed, the prompts that Focus suggests ask the agent to manage branches and pull request stacks with it rather than raw git: `stk restack` and `stk continue` for rebases, `stk create` for new branches, and `stk submit --no-prompt` to push. The installer adds stk's folder to the service's `PATH`, so agents started from the dashboard can find it.
+
 New sessions start in Claude Code's `auto` permission mode by default: routine actions are approved by its classifier, and risky ones still come to you.
 
 ### Lists

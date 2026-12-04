@@ -35,6 +35,7 @@ NODE="$(command -v node || true)"
 CLAUDE="$(command -v claude || true)"
 [ -z "$CLAUDE" ] && [ -x "$HOME/.local/bin/claude" ] && CLAUDE="$HOME/.local/bin/claude"
 GH="$(command -v gh || true)"
+STK="$(command -v stk || true)"
 
 echo "==> Installing Agent SDK bridge"
 rm -rf "$DATA_DIR/bridge.new"
@@ -58,7 +59,7 @@ ENV_FILE="$CFG_DIR/env"
 if [ ! -f "$ENV_FILE" ]; then
   echo "==> Writing $ENV_FILE"
   P="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
-  for b in "$NODE" "$CLAUDE" "$GH"; do [ -n "$b" ] && P="$(dirname "$b"):$P"; done
+  for b in "$NODE" "$CLAUDE" "$GH" "$STK"; do [ -n "$b" ] && P="$(dirname "$b"):$P"; done
   {
     echo "# agent-tracker service environment (read by systemd and install.sh)"
     echo "# 0.0.0.0:7788 also serves other devices: HTTPS with a password sign-in (agent-tracker"
@@ -78,6 +79,11 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "#SSH_AUTH_SOCK=/run/user/$(id -u)/ssh-agent.socket"
   } > "$ENV_FILE"
   chmod 600 "$ENV_FILE"
+fi
+# Agents and the dashboard use stk for branches and stacks when it is installed.
+if [ -n "$STK" ] && ! grep -q "^PATH=\(.*:\)\?$(dirname "$STK")\(:\|$\)" "$ENV_FILE"; then
+  sed -i "s#^PATH=#PATH=$(dirname "$STK"):#" "$ENV_FILE"
+  echo "==> Added $(dirname "$STK") to the service PATH (stk)"
 fi
 # Starting before login means the desktop keyring is locked when the service starts.
 if [ "$BOOT" = 1 ] && ! grep -q '^AGENT_TRACKER_SECRETS=' "$ENV_FILE"; then
