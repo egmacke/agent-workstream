@@ -1,0 +1,318 @@
+// Focus view: one ordered path through the work. Fixes to work already in
+// flight come first, then clearing blockers, then new work. Blockers and
+// new work follow the user's epic priority (drag to reorder, or use the
+// buttons). A capacity line marks where new work starts once the user
+// has as many stories in flight as their limit allows.
+//
+// No inline scripts or style attributes (CSP): dynamic sizes are set
+// through CSSOM after render.
+
+let C; // helpers from app.js
+const X = { data: null, epic: '', filter: '', all: false, drag: '', unassigned: false };
+const SHOW = 8;
+const KIND = {
+  need: { tag: 'Needs you', cls: 'need' },
+  blocked: { tag: 'Unblocks', cls: 'blocked' },
+  next: { tag: 'New work', cls: 'next' },
+};
+// Primary action per step code: label and what it does.
+const ACT = {
+  answer: ['Open session', 'session'],
+  fix_ci: ['Fix with agent', 'agent'],
+  rebase: ['Rebase with agent', 'agent'],
+  respond: ['Open PR', 'url'],
+  merge: ['Open PR', 'url'],
+  request_review: ['Open PR', 'url'],
+  review: ['Open PR', 'url'],
+  get_reviews: ['Open PR', 'url'],
+  finish: ['Start agent', 'agent'],
+  start: ['Start agent', 'agent'],
+  assign: ['Open in Shortcut', 'url'],
+  ask: ['Open in Shortcut', 'url'],
+  check: ['Open story', 'item'],
+};
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => C.esc(v);
+const store = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+
+export function initFocus(ctx) {
+  C = ctx;
+  X.unassigned = localStorage.getItem('focus.unassigned') === '1';
+  const el = $('#focus-view');
+  el.addEventListener('click', onClick);
+  el.addEventListener('dragstart', onDragStart);
+  el.addEventListener('dragover', onDragOver);
+  el.addEventListener('dragleave', (e) => e.target.closest?.('[data-epic-row]')?.classList.remove('drop'));
+  el.addEventListener('drop', onDrop);
+  el.addEventListener('dragend', () => { X.drag = ''; $$('.fx-epic', el).forEach((r) => r.classList.remove('dragging', 'drop')); });
+  // Drop stale "done" marks after a week.
+  const done = store('focus.done', {}), cut = Date.now() - 7 * 864e5;
+  for (const k of Object.keys(done)) if (done[k] < cut) delete done[k];
+  localStorage.setItem('focus.done', JSON.stringify(done));
+}
+
+export async function refreshFocus() {
+  try {
+    X.data = await C.api('/api/focus?ws=' + encodeURIComponent(C.ws()) + (X.unassigned ? '&unassigned=1' : ''));
+  } catch (e) {
+    $('#focus-view').innerHTML = `<p class="empty">Could not load your focus: ${esc(e.message)}</p>`;
+    return;
+  }
+  if (X.epic && !X.data.epics.some((e) => e.id === X.epic)) X.epic = '';
+  render();
+}
+
+function epicName(id) {
+  const e = X.data.epics.find((x) => x.id === id);
+  return e ? e.title : 'Other epic';
+}
+
+// visibleSteps applies done/skip marks, the epic scope and the filter.
+function visibleSteps() {
+  const done = store('focus.done', {}), skip = store('focus.skip', {});
+  let steps = X.data.steps.filter((s) => !done[s.key]);
+  if (X.epic) steps = steps.filter((s) => s.epics.includes(X.epic));
+  if (X.filter) steps = steps.filter((s) => s.kind === X.filter);
+  const kept = steps.filter((s) => !skip[s.key]);
+  return kept.concat(steps.filter((s) => skip[s.key]));
+}
+
+function render() {
+  const d = X.data, el = $('#focus-view');
+  if (!d.epics.length && !d.steps.length) {
+    el.innerHTML = `<div class="flow-empty"><h2>Nothing assigned to you</h2><p class="faint">No open Shortcut stories are assigned to you in this workspace. Check your Shortcut owner name in Settings.</p></div>`;
+    return;
+  }
+  const steps = visibleSteps();
+  const shown = X.all ? steps : steps.slice(0, SHOW);
+  const s = d.summary, full = s.in_flight >= s.limit;
+  const firstStart = shown.findIndex((x) => x.starts);
+  const ep = X.epic ? d.epics.find((e) => e.id === X.epic) : null;
+
+  const stat = (key, label, value, hint, cls) => {
+    const inner = `<span class="fx-stat-l">${label}</span><span class="fx-stat-v">${esc(value)}</span><span class="fx-stat-h">${esc(hint)}</span>`;
+    return key ? `<button type="button" class="fx-stat ${cls}" data-ffilter="${key}" aria-pressed="${X.filter === key}">${inner}</button>` : `<div class="fx-stat ${cls}">${inner}</div>`;
+  };
+  const stats = ep
+    ? [stat('need', 'Needs you', ep.counts.need, 'checks, conflicts, reviews', 'need'), stat('blocked', 'Blocked', ep.counts.blocked, 'stories', 'blocked'),
+      stat('next', 'To do', ep.counts.todo, 'not started', 'next'), stat('', 'Room', full ? 'Full' : s.limit - s.in_flight, 'across all epics', full ? 'need' : 'ok')]
+    : [stat('need', 'Needs you', s.need, 'checks, conflicts, reviews', 'need'), stat('blocked', 'Blocked', s.blocked, `by ${s.blocked_roots} thing${s.blocked_roots === 1 ? '' : 's'}`, 'blocked'),
+      stat('next', 'Ready', s.ready, 'yours, not started', 'next'), stat('', 'Room', full ? 'Full' : s.limit - s.in_flight, `${s.in_flight} in flight · limit ${s.limit}`, full ? 'need' : 'ok')];
+
+  let n = 0;
+  const rows = [];
+  shown.forEach((st, j) => {
+    if (j === firstStart && full) rows.push(gateRow(s));
+    n++;
+    rows.push(stepRow(st, n, j === 0, full && firstStart >= 0 && j >= firstStart, j === shown.length - 1));
+  });
+
+  el.innerHTML = `<div class="fx">
+    <nav class="fx-nav" aria-label="Epics">
+      <button type="button" class="fx-all" data-epic="" aria-pressed="${!X.epic}"><span>All epics</span><span class="fx-n">${d.steps.length} steps</span></button>
+      <div class="fx-nav-h"><span>Your priority</span><span class="faint">drag or use ↑ ↓</span></div>
+      <ol class="fx-epics" aria-label="Epic priority">${d.epics.map(epicRow).join('')}</ol>
+      <p class="fx-note faint">Blockers and new work follow this order. Fixing work already in flight always comes first.</p>
+      <label class="fx-un"><input type="checkbox" data-unassigned ${X.unassigned ? 'checked' : ''}> Include unassigned stories in these epics</label>
+    </nav>
+    <section class="fx-main" aria-label="Focus">
+      ${ep ? `<div class="fx-scope"><h2>${esc(ep.title)}</h2><span class="faint">${esc(ep.ref)} · ${ep.open} open · ${ep.counts.done} done</span><span class="fx-sp"></span>
+        ${ep.id !== 'none' ? `<button type="button" class="btn" data-map="${esc(ep.id)}">Map</button>${C.safeURL(ep.url) ? `<a class="btn" href="${esc(ep.url)}" target="_blank" rel="noopener">Shortcut ↗</a>` : ''}` : ''}
+        <button type="button" class="btn" data-epic="">All epics</button></div>` : ''}
+      <div class="fx-stats" role="group" aria-label="Summary">${stats.join('')}</div>
+      <h2 class="fx-h">${ep ? 'Focus in this epic' : 'Your focus, in order'}</h2>
+      <p class="fx-sub faint">${X.filter ? 'Filtered. Select the card again to see the full order.' : ep ? 'Same order as the full list, limited to this epic. Capacity counts all your work.' : 'Finish what is in flight, then clear blockers, then start new work. Mark a step done and the next one moves up.'}</p>
+      ${rows.length ? `<ol class="fx-steps">${rows.join('')}</ol>` : `<p class="empty">Nothing here needs you.${X.epic || X.filter ? ' <button type="button" class="linkish" data-epic="">Back to everything</button>' : ''}</p>`}
+      ${steps.length > SHOW ? `<button type="button" class="linkish fx-more" data-fmore>${X.all ? 'Show fewer' : `Show ${steps.length - SHOW} more`}</button>` : ''}
+    </section></div>`;
+  // Bar widths through CSSOM (CSP forbids style attributes).
+  $$('[data-w]', el).forEach((b) => { b.style.flexGrow = b.dataset.w; });
+}
+
+function epicRow(e, i) {
+  const c = e.counts, on = X.epic === e.id;
+  // Long-running epics have thousands done; keep the bar about open work.
+  const done = Math.min(c.done, Math.max(e.open, 1) * 2);
+  const seg = [['need', c.need], ['blocked', c.blocked], ['moving', c.moving], ['todo', c.todo], ['done', done]].filter((x) => x[1] > 0)
+    .map(([k, v]) => `<span class="fx-seg ${k}" data-w="${v}"></span>`).join('');
+  const sum = [c.need ? `${c.need} need you` : '', c.blocked ? `${c.blocked} blocked` : '', `${e.open} open`].filter(Boolean).join(' · ');
+  const last = i === X.data.epics.length - 1;
+  return `<li class="fx-epic${i === 0 ? ' primary' : ''}" draggable="true" data-epic-row="${esc(e.id)}">
+    <span class="fx-handle" aria-hidden="true" title="Drag to reorder"><span class="fx-grip">⋮⋮</span><span class="fx-rank">${i + 1}</span></span>
+    <div class="fx-epic-b">
+      <button type="button" class="fx-epic-pick" data-epic="${esc(e.id)}" aria-pressed="${on}">
+        <span class="fx-epic-t"><span class="fx-epic-n">${esc(e.title)}</span><span class="fx-n${e.steps ? '' : ' none'}">${e.steps ? e.steps + (e.steps === 1 ? ' step' : ' steps') : '—'}</span></span>
+        ${i === 0 ? '<span class="fx-primary">Primary focus</span>' : ''}
+        <span class="fx-bar" aria-hidden="true">${seg}</span>
+        <span class="fx-sum">${esc(sum)}</span>
+      </button>
+      <span class="fx-move">
+        <button type="button" class="btn tiny" data-move="up" data-id="${esc(e.id)}" ${i === 0 ? 'disabled' : ''} aria-label="Raise priority of ${esc(e.title)}">↑</button>
+        <button type="button" class="btn tiny" data-move="down" data-id="${esc(e.id)}" ${last ? 'disabled' : ''} aria-label="Lower priority of ${esc(e.title)}">↓</button>
+        ${i > 0 ? `<button type="button" class="btn tiny" data-move="top" data-id="${esc(e.id)}" aria-label="Make ${esc(e.title)} primary focus">Make primary</button>` : ''}
+      </span>
+    </div></li>`;
+}
+
+function gateRow(s) {
+  return `<li class="fx-step gate"><span class="fx-rail" aria-hidden="true"><span class="fx-line gate"></span></span>
+    <div class="fx-gate">
+      <div class="fx-gate-h"><span></span><strong>Capacity line</strong><span></span></div>
+      <p>You have ${s.in_flight} stories in flight; your limit is ${s.limit}. Steps below this line start new work. Leave them until you are under the limit, or hand them to a free agent (${Math.max(0, s.agent_slots - s.agents_running)} of ${s.agent_slots} slots free).</p>
+      <div class="fx-limit"><span>Limit on stories in flight</span>
+        <button type="button" class="btn tiny" data-limit="-1" aria-label="Lower limit">−</button><span class="mono">${s.limit}</span>
+        <button type="button" class="btn tiny" data-limit="1" aria-label="Raise limit">+</button></div>
+    </div></li>`;
+}
+
+function stepRow(st, n, now, below, last) {
+  const k = KIND[st.kind] || KIND.need;
+  const [label] = ACT[st.code] || ['Open', 'url'];
+  const epics = st.epics.filter((e) => e !== X.epic && e !== 'none');
+  const etags = X.epic ? '' : epics.map((e) => {
+    const i = X.data.epics.findIndex((x) => x.id === e);
+    return `<span class="fx-etag">${i >= 0 ? '#' + (i + 1) + ' ' : ''}${esc(epicName(e))}</span>`;
+  }).join('');
+  const items = (X.epic ? st.items.filter((r) => r.epic === X.epic) : st.items);
+  const chips = items.slice(0, 8).map((r) => `<button type="button" class="chip mono" data-fitem="${esc(r.id)}" title="${esc(r.title)}">${esc(r.ref)}</button>`).join('')
+    + (items.length > 8 ? `<span class="faint">+${items.length - 8}</span>` : '');
+  const part = X.epic && items.length < st.items.length ? `${items.length} of ${st.items.length} ${items.length === 1 ? 'is' : 'are'} in this epic. ` : '';
+  const hasURL = !!C.safeURL(st.url);
+  const kind = (ACT[st.code] || [])[1];
+  const rail = `<span class="fx-rail" aria-hidden="true">${last ? '' : `<span class="fx-line ${below ? 'gate' : k.cls}"></span>`}${now ? `<span class="fx-pulse ${k.cls}"></span>` : ''}<span class="fx-dot ${k.cls}${now ? ' now' : ''}">${n}</span></span>`;
+  if (now) {
+    return `<li class="fx-step now">${rail}<div class="fx-card">
+      <div class="fx-tags"><strong class="fx-now">Now</strong><span class="fx-tag ${k.cls}">${k.tag}</span>${etags}</div>
+      <h3>${esc(st.title)}</h3><p class="fx-why">${part}${esc(st.why)}</p>
+      ${st.first ? `<p class="fx-first"><strong>Why first:</strong> ${esc(st.first)}</p>` : ''}
+      ${chips ? `<div class="fx-chips">${chips}</div>` : ''}
+      <div class="fx-acts">
+        <button type="button" class="btn primary" data-fact="${esc(st.key)}">${label}</button>
+        ${kind === 'agent' && hasURL ? `<a class="btn" href="${esc(st.url)}" target="_blank" rel="noopener">Open</a>` : ''}
+        <button type="button" class="btn" data-fdone="${esc(st.key)}">Mark done</button>
+        <button type="button" class="btn" data-fskip="${esc(st.key)}">Skip for now</button>
+      </div></div></li>`;
+  }
+  return `<li class="fx-step${below ? ' below' : ''}">${rail}<div class="fx-row">
+    <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span><span class="fx-title">${esc(st.title)}</span></div>
+      <p class="fx-why">${part}${esc(st.why)}</p>${etags ? `<div class="fx-tags">${etags}</div>` : ''}</div>
+    <button type="button" class="btn" data-ffocus="${esc(st.key)}">${below ? 'Start anyway' : 'Do this now'}</button></div></li>`;
+}
+
+// ------------------------------------------------------------------ events
+
+async function onClick(e) {
+  const t = e.target;
+  const step = (key) => X.data.steps.find((s) => s.key === key);
+  const b = t.closest('[data-epic],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-move],[data-limit],[data-map],[data-unassigned]');
+  if (!b) return;
+  const ds = b.dataset;
+  if ('unassigned' in ds) {
+    X.unassigned = b.checked;
+    localStorage.setItem('focus.unassigned', X.unassigned ? '1' : '0');
+    await refreshFocus();
+    $('[data-unassigned]')?.focus();
+    return;
+  }
+  if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.all = false; render(); $(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`)?.focus(); return; }
+  if (ds.ffilter) { X.filter = X.filter === ds.ffilter ? '' : ds.ffilter; render(); $(`#focus-view [data-ffilter="${ds.ffilter}"]`)?.focus(); return; }
+  if ('fmore' in ds) { X.all = !X.all; render(); return; }
+  if (ds.fitem) { C.openItem(ds.fitem); return; }
+  if (ds.map) { C.showView('const', { id: ds.map }); return; }
+  if (ds.fdone || ds.fskip) {
+    const key = ds.fdone || ds.fskip, name = ds.fdone ? 'focus.done' : 'focus.skip';
+    const m = store(name, {});
+    m[key] = Date.now();
+    localStorage.setItem(name, JSON.stringify(m));
+    render();
+    $('#focus-view [data-fact]')?.focus();
+    C.toast(ds.fdone ? 'Marked done. It comes back if anything changes.' : 'Moved to the end');
+    return;
+  }
+  if (ds.ffocus) {
+    // Make this step "now": skip everything visible before it.
+    const steps = visibleSteps(), i = steps.findIndex((s) => s.key === ds.ffocus);
+    const skip = store('focus.skip', {});
+    delete skip[ds.ffocus];
+    steps.slice(0, i).forEach((s) => { skip[s.key] = Date.now(); });
+    localStorage.setItem('focus.skip', JSON.stringify(skip));
+    render();
+    $('#focus-view [data-fact]')?.focus();
+    return;
+  }
+  if (ds.fact) { runStep(step(ds.fact)); return; }
+  if (ds.move) { moveEpic(ds.id, ds.move); return; }
+  if (ds.limit) {
+    const limit = Math.max(1, X.data.summary.limit + Number(ds.limit));
+    try { await C.api('/api/focus/limits', { wip: limit }); } catch (er) { C.toast(er.message, true); return; }
+    X.data.summary.limit = limit;
+    render();
+    $(`#focus-view [data-limit="${ds.limit}"]`)?.focus();
+  }
+}
+
+function runStep(st) {
+  if (!st) return;
+  const [, kind] = ACT[st.code] || ['', 'url'];
+  if (kind === 'session' && st.session_id) { C.openSession(st.session_id); return; }
+  if (kind === 'agent') { C.openNewSession({ prompt: st.prompt || st.title, link: st.link || '' }); return; }
+  if (kind === 'item' && st.items[0]) { C.openItem(st.items[0].id); return; }
+  if (C.safeURL(st.url)) window.open(st.url, '_blank', 'noopener');
+  else if (st.items[0]) C.openItem(st.items[0].id);
+}
+
+async function saveOrder(ids) {
+  // Optimistic: reorder locally, then save and reload.
+  const by = Object.fromEntries(X.data.epics.map((e) => [e.id, e]));
+  X.data.epics = ids.map((id) => by[id]).filter(Boolean);
+  render();
+  try {
+    await C.api('/api/focus/priority', { ids });
+    await refreshFocus();
+  } catch (er) { C.toast(er.message, true); await refreshFocus(); }
+}
+
+function moveEpic(id, dir) {
+  const ids = X.data.epics.map((e) => e.id), i = ids.indexOf(id);
+  if (i < 0) return;
+  ids.splice(i, 1);
+  const to = dir === 'top' ? 0 : dir === 'up' ? Math.max(0, i - 1) : Math.min(ids.length, i + 1);
+  ids.splice(to, 0, id);
+  saveOrder(ids).then(() => {
+    const sel = dir === 'top' ? `[data-epic="${CSS.escape(id)}"]` : `[data-move="${dir}"][data-id="${CSS.escape(id)}"]`;
+    ($(`#focus-view ${sel}:not([disabled])`) || $(`#focus-view [data-epic="${CSS.escape(id)}"]`))?.focus();
+  });
+}
+
+function onDragStart(e) {
+  const row = e.target.closest?.('[data-epic-row]');
+  if (!row) return;
+  X.drag = row.dataset.epicRow;
+  row.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', X.drag);
+}
+
+function onDragOver(e) {
+  const row = e.target.closest?.('[data-epic-row]');
+  if (!row || !X.drag) return;
+  e.preventDefault();
+  $$('#focus-view .fx-epic.drop').forEach((r) => r !== row && r.classList.remove('drop'));
+  if (row.dataset.epicRow !== X.drag) row.classList.add('drop');
+}
+
+function onDrop(e) {
+  const row = e.target.closest?.('[data-epic-row]');
+  if (!row || !X.drag) return;
+  e.preventDefault();
+  const target = row.dataset.epicRow, drag = X.drag;
+  X.drag = '';
+  if (target === drag) return;
+  const orig = X.data.epics.map((x) => x.id);
+  const down = orig.indexOf(drag) < orig.indexOf(target);
+  const ids = orig.filter((x) => x !== drag);
+  ids.splice(ids.indexOf(target) + (down ? 1 : 0), 0, drag);
+  saveOrder(ids);
+}

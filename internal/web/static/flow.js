@@ -1,23 +1,21 @@
-// Flow views: the stream overview (work by stage, one ribbon per
-// workstream) and the constellation (one epic, its stories, their agents
-// and pull requests; blocked stories hang off what blocks them).
+// Views: focus (the ordered work list, focus.js), lists, and the
+// constellation (one epic, its stories, their agents and pull requests;
+// blocked stories hang off what blocks them).
 // Everything is generated SVG; no inline styles or scripts (CSP), and
 // animations stop under prefers-reduced-motion.
 
-const STAGES = ['Plan', 'Track', 'Build', 'Review', 'Ship'];
-const UNITS = ['projects', 'stories', 'sessions', 'PRs', 'shipped'];
-const PALETTE = ['#38bdf8', '#a78bfa', '#2dd4bf', '#818cf8', '#a3e635', '#22d3ee', '#e879f9', '#94a3b8', '#60a5fa', '#c084fc', '#4ade80', '#cbd5e1'];
 const ST_LABEL = { run: 'In progress', wait: 'Needs you', blocked: 'Blocked', idle: 'Not started', done: 'Done' };
 const KIND_LABEL = { story: 'Story', epic: 'Epic', project: 'Project', pr: 'Pull request', session: 'Agent session' };
-const VW = 1400, VH = 470, TOP = 56, BAND_H = 400, X = [40, 360, 680, 1000, 1348];
+
+import { initFocus, refreshFocus } from './focus.js';
 
 let C; // helpers from app.js
-const F = { view: 'flow', data: null, sel: '', stage: -1, cdata: null, cid: '', csel: '', blockers: false, layout: null };
+const F = { view: 'focus', cdata: null, cid: '', csel: '', blockers: false, layout: null };
 
 export function initFlow(ctx) {
   C = ctx;
-  F.view = localStorage.getItem('view') || 'flow';
-  $('#flow-view').addEventListener('click', onFlowClick);
+  F.view = localStorage.getItem('view') === 'lists' ? 'lists' : 'focus';
+  initFocus(ctx);
   $('#const-view').addEventListener('click', onConstClick);
 }
 
@@ -28,172 +26,34 @@ const n2 = (v) => Math.round(v * 10) / 10;
 
 export function currentView() { return F.view; }
 
-// showView switches between flow, lists and constellation.
+// showView switches between focus, lists and constellation.
 export async function showView(view, opts = {}) {
   F.view = view;
   if (view !== 'const') localStorage.setItem('view', view);
   $('#lists-view').hidden = view !== 'lists';
-  $('#flow-view').hidden = view !== 'flow';
+  $('#focus-view').hidden = view !== 'focus';
   $('#const-view').hidden = view !== 'const';
-  $$('[data-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === (view === 'const' ? 'flow' : view))));
-  if (view === 'flow') await refreshFlow();
+  $$('[data-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === (view === 'const' ? 'focus' : view))));
+  if (view === 'focus') await refreshFocus();
   if (view === 'const') await openConstellation(opts.id || F.cid, opts.sel || '');
 }
 
 // refresh redraws the open view after a change, keeping keyboard focus on
 // the same control when it still exists.
 export async function refresh() {
-  const a = document.activeElement, root = a?.closest?.('#flow-view, #const-view');
-  const keep = root && ['data-fsel', 'data-fstage', 'data-cnode', 'data-epic', 'data-blockers', 'data-back']
+  const a = document.activeElement, root = a?.closest?.('#focus-view, #const-view');
+  const keep = root && ['data-cnode', 'data-epic', 'data-blockers', 'data-back', 'data-ffilter', 'data-move', 'data-id', 'data-limit', 'data-unassigned', 'data-fmore']
     .filter((k) => a.hasAttribute(k)).map((k) => `[${k}="${CSS.escape(a.getAttribute(k))}"]`).join('');
   const cls = root && a.classList[0] ? '.' + CSS.escape(a.classList[0]) : '';
-  if (F.view === 'flow') await refreshFlow();
+  if (F.view === 'focus') await refreshFocus();
   else if (F.view === 'const' && F.cid) await loadConstellation(false);
   if (keep) $(`#${root.id} ${cls}${keep}`)?.focus();
-}
-
-// ------------------------------------------------------------ stream overview
-
-async function refreshFlow() {
-  try {
-    F.data = await C.api('/api/flow?ws=' + encodeURIComponent(C.ws()));
-  } catch (e) {
-    $('#flow-view').innerHTML = `<p class="empty">Could not load the flow: ${esc(e.message)}</p>`;
-    return;
-  }
-  const groups = F.data.groups;
-  if (!groups.some((g) => g.key === F.sel)) { F.sel = groups[0]?.key || ''; F.stage = -1; }
-  renderFlow();
-}
-
-function renderFlow() {
-  const groups = F.data.groups;
-  const el = $('#flow-view');
-  if (!groups.length) {
-    el.innerHTML = `<div class="flow-empty"><h2>Nothing in flight</h2><p class="faint">No active stories, pull requests or agents in this workspace. Configure sources and workstreams in Settings.</p></div>`;
-    return;
-  }
-  const selIdx = Math.max(0, groups.findIndex((g) => g.key === F.sel));
-  const g = groups[selIdx];
-  const color = (i) => PALETTE[i % PALETTE.length];
-  // Geometry: one band per group at each stage, stacked; ribbons join a
-  // group's bands at neighbouring stages.
-  const gap = groups.length > 8 ? 6 : 12;
-  const cols = STAGES.map((_, s) => groups.reduce((a, x) => a + x.stages[s].length, 0));
-  const U = Math.min(14, (BAND_H - gap * (groups.length - 1)) / Math.max(1, ...cols));
-  const pos = STAGES.map((_, s) => {
-    const hs = groups.map((x) => { const n = x.stages[s].length; return n ? Math.max(n * U, 3) : 1.5; });
-    let y = TOP + (BAND_H - hs.reduce((a, b) => a + b, 0) - gap * (groups.length - 1)) / 2;
-    return hs.map((h) => { const p = { y0: y, y1: y + h }; y += h + gap; return p; });
-  });
-  let ribbons = '', bars = '', hits = [];
-  groups.forEach((x, i) => {
-    const on = i === selIdx;
-    for (let s = 0; s < 4; s++) {
-      const a = pos[s][i], b = pos[s + 1][i], x1 = X[s] + 12, x2 = X[s + 1], m = (x1 + x2) / 2;
-      const d = `M${x1} ${n2(a.y0)} C ${m} ${n2(a.y0)}, ${m} ${n2(b.y0)}, ${x2} ${n2(b.y0)} L ${x2} ${n2(b.y1)} C ${m} ${n2(b.y1)}, ${m} ${n2(a.y1)}, ${x1} ${n2(a.y1)} Z`;
-      ribbons += `<path d="${d}" fill="${color(i)}" class="rib${on ? ' on' : ''}"/>`;
-      const live = on && x.stages[s + 1].some((it) => it.status === 'run' || it.status === 'wait');
-      if (live) {
-        const ya = n2((a.y0 + a.y1) / 2), yb = n2((b.y0 + b.y1) / 2);
-        ribbons += `<path d="M${x1} ${ya} C ${m} ${ya}, ${m} ${yb}, ${x2} ${yb}" fill="none" stroke="${color(i)}" class="flowline"/>`;
-      }
-    }
-    for (let s = 0; s < 5; s++) {
-      const p = pos[s][i], items = x.stages[s];
-      const cls = 'bar' + (on ? ' on' : '') + (on && s === F.stage ? ' picked' : '');
-      bars += `<rect x="${X[s]}" y="${n2(p.y0)}" width="12" height="${n2(p.y1 - p.y0)}" rx="3" fill="${color(i)}" class="${cls}"/>`;
-      const bl = items.filter((it) => it.status === 'blocked').length, wt = items.filter((it) => it.status === 'wait').length;
-      if (bl) bars += `<rect x="${X[s]}" y="${n2(p.y1 - bl * U)}" width="12" height="${n2(bl * U)}" rx="3" class="notch blocked${on ? '' : ' dim'}"/>`;
-      if (wt) bars += `<rect x="${X[s]}" y="${n2(p.y1 - (bl + wt) * U)}" width="12" height="${n2(wt * U)}" rx="3" class="notch wait${on ? '' : ' dim'}"/>`;
-      if (items.length) hits.push({ g: x.key, s, y: p.y0, h: p.y1 - p.y0, label: `${x.name}, ${STAGES[s].toLowerCase()}: ${items.length}` });
-    }
-  });
-  let heads = '';
-  STAGES.forEach((name, s) => {
-    const anchor = s === 0 ? 'start' : s === 4 ? 'end' : 'middle', tx = s === 0 ? X[s] : s === 4 ? X[s] + 12 : X[s] + 6;
-    heads += `<text x="${tx}" y="22" text-anchor="${anchor}" class="stage-h">${name.toUpperCase()}</text><text x="${tx}" y="40" text-anchor="${anchor}" class="stage-n">${cols[s]} ${UNITS[s]}</text>`;
-  });
-  let pile = '';
-  if (g.pile) {
-    const p = pos[g.pile.stage][selIdx], w = g.pile.text.length * 7 + 28, y = n2((p.y0 + p.y1) / 2);
-    const x0 = g.pile.stage === 4 ? X[4] - w - 14 : X[g.pile.stage] + 24;
-    pile = `<g transform="translate(${x0} ${y})"><rect x="0" y="-15" width="${w}" height="30" rx="15" class="pile${/blocked/.test(g.pile.text) ? '' : ' wait'}"/><text x="14" y="5" class="pile-t${/blocked/.test(g.pile.text) ? '' : ' wait'}">${esc(g.pile.text)}</text></g>`;
-  }
-  const dup = (x) => groups.filter((y) => y.name === x.name).length > 1;
-  const label = (x) => x.name + (dup(x) && x.workspace ? ' · ' + C.wsName(x.workspace) : '');
-  const chips = groups.map((x, i) => `<button type="button" class="fchip" data-fsel="${esc(x.key)}" aria-pressed="${i === selIdx}">
-      <svg width="16" height="8" aria-hidden="true"><rect width="16" height="8" rx="4" fill="${color(i)}"/></svg>${esc(label(x))}
-      <span class="faint">${x.total}</span>${x.waiting ? `<span class="fbadge wait">${x.waiting}</span>` : ''}${x.blocked ? `<span class="fbadge blocked">${x.blocked}</span>` : ''}</button>`).join('');
-  el.innerHTML = `<div class="flow-wrap">
-    <section class="flow-main" aria-label="Work by stage">
-      <div class="flow-head"><h2>Where the work is</h2>
-        <p class="faint">Ribbon width is how much sits at each stage. Amber needs you; rose is blocked. Select a workstream or one of its stages.</p></div>
-      <div class="fchips" role="group" aria-label="Workstreams">${chips}</div>
-      <div class="flow-canvas">
-        <svg viewBox="0 0 ${VW} ${VH}" class="flow-svg" aria-hidden="true">${ribbons}${bars}${heads}${pile}</svg>
-        ${hits.map((h, i) => `<button type="button" class="fhit" data-fsel="${esc(h.g)}" data-fstage="${h.s}" data-hit="${i}" aria-label="${esc(h.label)}"></button>`).join('')}
-      </div>
-      <div class="flow-legend" aria-hidden="true"><span><i class="lg wait"></i>Needs you</span><span><i class="lg blocked"></i>Blocked</span><span><i class="lg run"></i>Moving</span></div>
-      ${F.data.merged ? `<p class="faint">${F.data.merged} smaller groups are folded into Other.</p>` : ''}
-    </section>
-    <aside class="flow-side" aria-label="Selected workstream">${flowSide(g, color(selIdx))}</aside></div>`;
-  // Hit targets over the bars (positions via CSSOM: CSP forbids inline styles).
-  $$('.fhit', el).forEach((b) => {
-    const h = hits[+b.dataset.hit];
-    b.style.left = ((X[h.s] - 14) / VW * 100) + '%';
-    b.style.width = (40 / VW * 100) + '%';
-    b.style.top = ((h.y - 3) / VH * 100) + '%';
-    b.style.height = (Math.max(h.h + 6, 14) / VH * 100) + '%';
-  });
-}
-
-function flowSide(g, color) {
-  const max = Math.max(1, ...g.stages.map((s) => s.length));
-  const byStage = g.stages.map((items, s) => `<li><span class="mono ${s === F.stage ? '' : 'faint'}">${STAGES[s]}</span>
-      <svg viewBox="0 0 100 8" preserveAspectRatio="none" class="minibar" aria-hidden="true"><rect width="100" height="8" rx="4" class="track"/><rect width="${n2(items.length / max * 100)}" height="8" rx="4" fill="${color}"/></svg>
-      <span>${items.length}</span></li>`).join('');
-  const all = g.stages.flat();
-  const list = F.stage >= 0 ? g.stages[F.stage] : all.filter((x) => x.status === 'wait' || x.status === 'blocked');
-  const title = F.stage >= 0 ? `${STAGES[F.stage]} · ${list.length}` : `Needs you or blocked · ${list.length}`;
-  const epics = (g.epics || []).slice(0, 6).map((e) => `<button type="button" class="const-open" data-epic="${esc(e.id)}">
-      <svg width="30" height="20" viewBox="0 0 34 20" aria-hidden="true"><circle cx="17" cy="10" r="3" class="c-core"/><circle cx="17" cy="10" r="8" class="c-orbit"/><circle cx="25" cy="5" r="2" class="c-sat"/><circle cx="7" cy="14" r="2" class="c-sat"/></svg>
-      <span>${esc(e.title)}</span></button>`).join('');
-  return `<div><div class="eyebrow">${esc(g.kind === 'workstream' ? 'Workstream' : g.kind === 'epic' ? 'Epic' : 'Unsorted')}${C.ws() === 'all' && g.workspace ? ' · ' + esc(C.wsName(g.workspace)) : ''}</div>
-      <h2 class="side-title">${esc(g.name)}</h2>
-      <div class="faint">${g.total} items · ${g.agents} ${g.agents === 1 ? 'agent' : 'agents'} · ${g.waiting} need you · ${g.blocked} blocked</div></div>
-    ${epics ? `<div class="const-list"><h3>Open constellation</h3>${epics}</div>` : ''}
-    <div><h3>By stage</h3><ul class="bystage">${byStage}</ul></div>
-    <div><h3>${esc(title)}${F.stage >= 0 ? ' <button type="button" class="small" data-fstage-clear>show what needs you</button>' : ''}</h3>
-      ${list.length ? `<ul class="flist">${list.slice(0, 60).map(flowItem).join('')}</ul>` : '<p class="faint">Nothing here.</p>'}</div>`;
 }
 
 function dot(status) {
   return `<svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" class="dot ${esc(status)}"/></svg>`;
 }
 
-function flowItem(x) {
-  const open = x.kind === 'session' ? `data-session="${esc(x.id)}"` : `data-item="${esc(x.id)}"`;
-  return `<li><button type="button" class="fitem ${esc(x.status)}" ${open}>${dot(x.status)}
-      <span><span class="mono faint">${esc(x.ref)}</span> ${esc(x.title)}${x.note ? `<span class="fnote">${esc(x.note)}</span>` : ''}</span></button></li>`;
-}
-
-function onFlowClick(e) {
-  const t = e.target;
-  const ep = t.closest('[data-epic]');
-  if (ep) { e.stopPropagation(); showView('const', { id: ep.dataset.epic }); return; }
-  if (t.closest('[data-fstage-clear]')) { e.stopPropagation(); F.stage = -1; renderFlow(); return; }
-  const sel = t.closest('[data-fsel]');
-  if (sel) {
-    e.stopPropagation();
-    const st = sel.dataset.fstage;
-    F.stage = st === undefined ? -1 : +st;
-    F.sel = sel.dataset.fsel;
-    renderFlow();
-    const again = $(`#flow-view [data-fsel="${CSS.escape(F.sel)}"]${st === undefined ? ':not([data-fstage])' : `[data-fstage="${st}"]`}`);
-    if (again) again.focus();
-  }
-}
 
 // ------------------------------------------------------------ constellation
 
@@ -204,7 +64,7 @@ export async function openConstellation(id, sel = '') {
   if (sel) F.csel = sel;
   if (F.view !== 'const') {
     F.view = 'const';
-    $('#lists-view').hidden = true; $('#flow-view').hidden = true; $('#const-view').hidden = false;
+    $('#lists-view').hidden = true; $('#focus-view').hidden = true; $('#const-view').hidden = false;
   }
   history.replaceState(null, '', '#epic=' + encodeURIComponent(id));
   await loadConstellation(true);
@@ -435,7 +295,7 @@ function constSide(c, byId) {
 
 function onConstClick(e) {
   const t = e.target;
-  if (t.closest('[data-back]')) { e.stopPropagation(); history.replaceState(null, '', location.pathname); showView('flow'); return; }
+  if (t.closest('[data-back]')) { e.stopPropagation(); history.replaceState(null, '', location.pathname); showView('focus'); return; }
   if (t.closest('[data-blockers]')) { e.stopPropagation(); F.blockers = !F.blockers; renderConst(); $('#const-view [data-blockers]')?.focus(); return; }
   const nd = t.closest('[data-cnode]');
   if (nd) {

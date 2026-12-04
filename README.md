@@ -101,7 +101,23 @@ You do all setup in **Settings** (the `⚙` button, or press `,`). You do not ne
 
 ## Using it
 
-The overview has these sections:
+### Focus
+
+The **Focus** view opens by default. It is one ordered list of what to do next, built from the Shortcut stories assigned to you and their pull requests and agents:
+
+1. **Needs you.** Work already in flight that waits on you: agents waiting for an answer, failing checks (PRs that fail the same check are grouped into one step), merge conflicts (a conflict with a stack base gets its own step), change requests, approved PRs to merge, green PRs with no reviewer, and reviews requested from you.
+2. **Unblocks.** Blocked stories, grouped by what is at the root of each blocker chain: a story to start or finish, someone to ask, green PRs to get reviewed, or blockers outside your view to check.
+3. **New work.** Your unstarted stories, in your ticket queue order.
+
+The first step is shown as **Now**, with the reason it comes first and a button for its next action (for example *Fix with agent*, which opens a new Claude session with a suggested prompt, linked to the story). **Mark done** hides a step until anything about it changes; **Skip for now** moves it to the end. Both are kept in this browser only.
+
+A **capacity line** separates steps that start new work. It appears when your stories in flight reach your limit (8 by default; change it with − and +).
+
+The left column lists the epics you have open stories in. Select one to see only its steps. Drag the epics, or use ↑, ↓ and **Make primary**, to set your priority: blocker and new-work steps follow this order, so your first epic is your primary focus. Fixes to work already in flight always come first. The order is stored locally. **Map** opens an epic's constellation. **Include unassigned stories in these epics** adds stories nobody owns as new work.
+
+### Lists
+
+The **Lists** view (`v` switches) has these sections:
 
 | Section | What it shows |
 |---|---|
@@ -151,6 +167,7 @@ Your manual links and rejections are preserved across syncs. In the All workspac
 | `/` | Search tickets, projects, PRs and sessions |
 | `0`–`9`, `[` `]` | Switch workspace (`0` is All) |
 | `s` | Switch workstream |
+| `v` | Switch between the Focus and Lists views |
 | `j` `k`, `Enter` | Move through rows, open detail |
 | `Alt+↑` `Alt+↓` | Reorder a queue item |
 | `p` | Pin a queue item |
