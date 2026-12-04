@@ -115,6 +115,14 @@ A **capacity line** separates steps that start new work. It appears when your wo
 
 The left column lists the epics you have open stories in. Select one to see only its steps. Drag the epics, or use ↑, ↓ and **Make primary**, to set your priority: blocker and new-work steps follow this order, so your first epic is your primary focus. Fixes to work already in flight always come first. The order is stored locally. **Map** opens an epic's constellation. **Include unassigned stories in these epics** adds stories nobody owns as new work.
 
+#### Checkouts
+
+Agents you start from a step can run in a checkout you already have. In **Settings → Checkouts**, select **Find checkouts in <environment>** to list the git checkouts and linked worktrees under a local environment's roots (three levels deep; hidden folders, `node_modules` and `vendor` are skipped). Tick the ones to keep, or add any directory by path, including on SSH environments. Every path must be inside its environment's approved roots.
+
+When you start an agent, the **Where** list shows your checkouts with their repository and current branch. The best match for the story or PR is selected: a checkout on the PR's branch, or on a branch that names the story (for example `sc-1234-...`), ranks first. Then come checkouts of the PR's repository, then those of the workspace's repositories. A checkout where an agent is already running ranks lower. **Other directory…** keeps the free-form environment and directory fields. Branch and repository are read from the `.git` files; git is not run.
+
+New sessions start in Claude Code's `auto` permission mode by default: routine actions are approved by its classifier, and risky ones still come to you.
+
 ### Lists
 
 The **Lists** view (`v` switches) has these sections:

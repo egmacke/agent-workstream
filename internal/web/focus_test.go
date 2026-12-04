@@ -17,6 +17,11 @@ func TestFocusRoutes(t *testing.T) {
 		{"bad priority", "POST", "/api/focus/priority", origin, `{"ids":[""]}`, ok, 400},
 		{"save limits", "POST", "/api/focus/limits", origin, `{"wip":6,"agents":2}`, ok, 200},
 		{"bad limits", "POST", "/api/focus/limits", origin, `{"wip":-1}`, ok, 400},
+		{"read checkouts", "GET", "/api/checkouts?item=x", "", "", nil, 200},
+		{"save no checkouts", "POST", "/api/checkouts", origin, `{"checkouts":[]}`, ok, 200},
+		{"checkout outside roots", "POST", "/api/checkouts", origin, `{"checkouts":[{"env":"nope","path":"/etc"}]}`, ok, 400},
+		{"checkouts cross origin", "POST", "/api/checkouts", "http://evil.example", `{"checkouts":[]}`, ok, 403},
+		{"discover unknown env", "POST", "/api/checkouts/discover", origin, `{"env":"nope"}`, ok, 400},
 	}
 	for _, c := range cases {
 		if got := do(h, c.method, "127.0.0.1:7788", c.path, c.origin, c.hdr, c.body); got != c.want {

@@ -154,3 +154,6 @@ func expandHome(p string) string {
 	}
 	return p
 }
+
+// ExpandHome expands a leading "~/" to the user's home directory.
+func ExpandHome(p string) string { return expandHome(p) }

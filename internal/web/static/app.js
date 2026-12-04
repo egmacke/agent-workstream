@@ -554,9 +554,12 @@ async function refreshSession(full = false) {
   const ctl = s.controllable;
   const linked = (s.linked_to || []).map((l) => `<li><button class="small" data-item="${esc(l.id)}">${esc(l.ref)}</button> ${esc(l.title)}
       <button class="small" data-link="${esc(JSON.stringify({ src: l.id, dst: s.id, kind: 'session', origin: 'rejected' }))}" title="Unlink (kept across syncs)">unlink</button></li>`).join('');
+  const refs = (s.linked_to || []).map((l) => `<button class="small" data-item="${esc(l.id)}" title="${esc(l.title)}">${esc(l.ref)}</button>`).join(' ');
+  const where = [s.repo, s.branch && '⎇ ' + s.branch].filter(Boolean).join(' ') || s.cwd;
   $('#drawer-body').innerHTML = `
+    <div class="sd-head">${sessionStatus(s)}${s.waiting_for ? ` <span>${esc(s.waiting_for)}</span>` : ''} <span class="mono faint sd-where" title="${esc(s.cwd)}">${esc(where || '')}</span> ${refs}</div>
+    <details class="sd-more" id="sd-more" ${S.sessionDetailsOpen ? 'open' : ''}><summary>Details</summary>
     <dl class="kv"><dt>Status</dt><dd>${sessionStatus(s)} ${basis(s.confidence)} <span class="faint">observed ${esc(ago(s.observed_at))} via ${esc(s.status_source || '?')}${s.raw_status ? ` (raw: ${esc(s.raw_status)})` : ''}</span></dd>
-      ${s.waiting_for ? `<dt>Waiting for</dt><dd>${esc(s.waiting_for)}</dd>` : ''}
       <dt>Kind</dt><dd class="mono">${esc(s.kind)} · ${esc(s.provider)}</dd>
       <dt>Where</dt><dd class="mono">${esc(s.host)} · env ${esc(s.env || '—')} · ${esc(s.env_reachable)}${s.profile ? ' · profile ' + esc(s.profile) : ''}</dd>
       <dt>Directory</dt><dd class="mono">${esc(s.cwd)}</dd>
@@ -566,21 +569,19 @@ async function refreshSession(full = false) {
     <h3>Linked work</h3>${linked ? `<ul>${linked}</ul>` : '<p class="faint">Not linked.</p>'}
     <div class="line"><label class="sr" for="link-target">Link to ticket</label><input id="link-target" type="text" placeholder="Link to ticket, e.g. sc-1042" class="mono"> <button class="small" id="btn-link-session">Link</button></div>
     ${(s.suggested || []).length ? `<p class="faint">Suggested: ${s.suggested.map((x) => esc(x.ref)).join(', ')}</p>` : ''}
-    <h3>Pending (${pending.length})</h3>
-    ${pending.map((r) => requestCard(r, ctl)).join('') || '<p class="faint">Nothing pending.</p>'}
-    <h3>Control</h3>
-    ${ctl ? `<div class="line"><button class="small" data-act="interrupt">Interrupt</button> <button class="small" data-act="close">End dashboard control</button></div>
-      <div class="composer"><label class="sr" for="composer-text">Follow-up message</label><textarea id="composer-text" placeholder="Send a follow-up… (Ctrl+Enter)"></textarea><button class="btn primary" data-act="send">Send</button></div>`
+    ${ctl ? '<div class="line"><button class="small" data-act="close">End dashboard control</button></div>' : ''}
+    ${done.length ? `<h3>Recent decisions</h3>${done.map((r) => requestCard(r, false)).join('')}` : ''}
+    ${(s.children || []).length ? `<h3>Subagents</h3><div class="list">${s.children.map((c) => sessionRow(c, true)).join('')}</div>` : ''}
+    </details>
+    ${pending.length ? `<h3>Needs you (${pending.length})</h3>${pending.map((r) => requestCard(r, ctl)).join('')}` : ''}
+    ${s.last_output && !tx && !prevT ? `<div class="transcript"><div class="t assistant"><span class="k">last</span>${esc(s.last_output)}</div></div>` : ''}
+    <div class="transcript" id="transcript" aria-live="off">${prevT}${tx}${!prevT && !tx && !s.last_output ? '<div class="t faint">No output captured for this session.</div>' : ''}</div>
+    ${ctl ? `<div class="composer"><label class="sr" for="composer-text">Follow-up message</label><textarea id="composer-text" placeholder="Send a follow-up… (Ctrl+Enter)"></textarea><div class="composer-btns"><button class="btn primary" data-act="send">Send</button><button class="small" data-act="interrupt">Interrupt</button></div></div>`
       : `<div class="unsupported"><strong>Not controllable from the dashboard.</strong> ${esc(s.control_reason || '')}
         ${safeURL(s.handoff_url) ? `<br><a href="${esc(s.handoff_url)}" target="_blank" rel="noopener noreferrer">Open in Remote Control ↗</a>` : ''}
         ${s.handoff_cmd ? `<br>Terminal handoff: <code>${esc(s.handoff_cmd)}</code> <button class="small" data-copy="${esc(s.handoff_cmd)}">copy</button>` : ''}
-        ${s.session_id && !s.live && s.provider !== 'demo' ? `<br><button class="small" data-resume="${esc(s.session_id)}" data-cwd="${esc(s.cwd)}">Resume here (dashboard control)…</button>` : ''}
-        <br><span class="faint">Unsupported here: follow-up, approvals and interrupt for sessions owned by another process (no competing writer is opened).</span></div>`}
-    ${done.length ? `<h3>Recent decisions</h3>${done.map((r) => requestCard(r, false)).join('')}` : ''}
-    <h3>Output</h3>
-    ${s.last_output && !tx && !prevT ? `<div class="transcript"><div class="t assistant"><span class="k">last</span>${esc(s.last_output)}</div></div>` : ''}
-    <div class="transcript" id="transcript" aria-live="off">${prevT}${tx}${!prevT && !tx && !s.last_output ? '<div class="t faint">No output captured for this session.</div>' : ''}</div>
-    ${(s.children || []).length ? `<h3>Subagents</h3><div class="list">${s.children.map((c) => sessionRow(c, true)).join('')}</div>` : ''}`;
+        ${s.session_id && !s.live && s.provider !== 'demo' ? `<br><button class="small" data-resume="${esc(s.session_id)}" data-cwd="${esc(s.cwd)}">Resume here (dashboard control)…</button>` : ''}</div>`}`;
+  $('#sd-more').ontoggle = (e) => { S.sessionDetailsOpen = e.target.open; };
   const t = $('#transcript');
   if (t && atBottom) t.scrollTop = t.scrollHeight;
   const c2 = $('#composer-text');
@@ -742,7 +743,7 @@ const splitLines = (s) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
 
 async function openSettings(tab = 'workspaces') {
   S.boot = await api('/api/bootstrap');
-  const tabs = [['workspaces', 'Workspaces'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['remote', 'Remote'], ['network', 'Network access'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
+  const tabs = [['workspaces', 'Workspaces'], ['checkouts', 'Checkouts'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['remote', 'Remote'], ['network', 'Network access'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
   openModal('Settings', `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div><div id="settings-body"></div>`);
   renderSettingsTab(tab);
 }
@@ -817,6 +818,8 @@ async function renderSettingsTab(tab) {
       await api('/api/demo/fail', { workspace: w.id, provider: 'github', fail: S.demoFail });
       toast(S.demoFail ? 'GitHub now fails as unauthorised; cached data stays visible' : 'GitHub failure cleared');
     });
+  } else if (tab === 'checkouts') {
+    renderCheckouts(el);
   } else if (tab === 'workstreams') {
     const streams = S.boot.workstreams;
     el.innerHTML = `<p class="faint">A workstream filters a workspace by Shortcut epic ids, labels, repositories, worktree paths or explicit items. Linked PRs, stories and projects follow.</p>
@@ -874,6 +877,49 @@ async function renderSettingsTab(tab) {
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['Alt+↑ / Alt+↓', 'Reorder queue item'], ['p', 'Pin / unpin queue item'], ['d', 'Defer queue item one week'], ['r', 'Refresh all sources'],
       ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
+}
+
+// ---------------------------------------------------------------- checkouts
+function localEnvs() {
+  const out = [];
+  for (const w of S.boot.workspaces) for (const e of w.environments || []) if (e.enabled && !out.some((x) => x.id === e.id)) out.push(e);
+  return out;
+}
+
+function checkoutLine(c, o = {}) {
+  return `<span class="ck-main"><b>${esc(c.label || c.path.split('/').pop())}</b> <span class="mono faint">${esc(c.path)}</span></span>
+    <span class="ck-meta">${o.best ? '<span class="st ok">best match</span> ' : ''}${[o.env !== false && c.env, c.repo, c.branch && '⎇ ' + c.branch, c.missing && 'missing', c.busy?.length && 'agent running'].filter(Boolean).map((x) => `<span class="basis">${esc(x)}</span>`).join(' ')}</span>`;
+}
+
+async function renderCheckouts(el, found) {
+  let list;
+  try { list = (await api('/api/checkouts')).checkouts || []; } catch (e) { el.textContent = e.message; return; }
+  const envs = localEnvs();
+  const have = new Set(list.map((c) => c.env + '\0' + c.path));
+  const fresh = (found || []).filter((c) => !have.has(c.env + '\0' + c.path));
+  el.innerHTML = `<p class="faint">Existing checkouts, worktrees or other directories where agents can start. When you pick up work, the best match for the story or PR (same repository, a branch for it) is suggested. Each path must be inside its environment's approved roots.</p>
+    ${list.length ? `<ul class="ck-list">${list.map((c, i) => `<li>${checkoutLine(c)}<button class="btn small" type="button" data-ck-del="${i}">Remove</button></li>`).join('')}</ul>` : '<p class="faint">No checkouts saved yet.</p>'}
+    <div class="line">${envs.filter((e) => (e.kind || 'local') === 'local').map((e) => `<button class="btn" type="button" data-ck-find="${esc(e.id)}">Find checkouts in ${esc(e.id)}</button>`).join(' ')}</div>
+    ${found ? (fresh.length ? `<h3>Found ${fresh.length}</h3><ul class="ck-list">${fresh.map((c, i) => `<li><label class="ck-pick"><input type="checkbox" data-ck-new="${i}" checked> ${checkoutLine(c)}</label></li>`).join('')}</ul>
+      <div class="line"><button class="btn primary" type="button" id="ck-add-found">Add selected</button></div>` : '<p class="faint">No new checkouts found.</p>') : ''}
+    <h3>Add by path</h3>
+    <form id="ck-form" class="form">
+      <label for="ck-env">Environment</label><select id="ck-env">${envs.map((e) => `<option value="${esc(e.id)}">${esc(e.id)}${e.kind === 'ssh' ? ' (ssh)' : ''} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
+      <label for="ck-path">Directory</label><input type="text" id="ck-path" class="mono" required placeholder="/home/me/code/repo">
+      <label for="ck-label">Name (optional)</label><input type="text" id="ck-label">
+      <div class="full"><button class="btn" type="submit">Add checkout</button></div></form>`;
+  const save = async (next) => {
+    try { await api('/api/checkouts', { checkouts: next.map(({ env, path, label, repo }) => ({ env, path, label, repo })) }); toast('Checkouts saved'); renderCheckouts(el, found); } catch (e) { toast(e.message, true); }
+  };
+  $$('[data-ck-del]', el).forEach((b) => { b.onclick = () => save(list.filter((_, i) => i !== +b.dataset.ckDel)); });
+  $$('[data-ck-find]', el).forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { const r = await api('/api/checkouts/discover', { env: b.dataset.ckFind }); renderCheckouts(el, r.checkouts || []); } catch (e) { toast(e.message, true); b.disabled = false; }
+    };
+  });
+  $('#ck-add-found', el) && ($('#ck-add-found', el).onclick = () => save([...list, ...fresh.filter((_, i) => $(`[data-ck-new="${i}"]`, el).checked)]));
+  $('#ck-form', el).onsubmit = (e) => { e.preventDefault(); save([...list, { env: $('#ck-env').value, path: $('#ck-path').value.trim(), label: $('#ck-label').value.trim() }]); };
 }
 
 // ---------------------------------------------------------------- remote hosts
@@ -1122,18 +1168,27 @@ function openNewSession(opts = {}) {
   const env0 = envs.find((e) => e.ws === (S.ws === 'all' ? envs[0]?.ws : S.ws)) || envs[0];
   openModal(opts.resume ? 'Resume Claude session' : 'New Claude session', `
     <form id="ns-form" class="form">
+      ${opts.resume || opts.cwd ? '' : '<div class="full" id="ns-where"></div>'}
+      <div class="full form-sub" id="ns-other">
       <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${e.label ? esc(e.label) : esc(e.id)}${e.kind === 'ssh' ? ' (ssh ' + esc(e.ssh?.host || e.host || '') + ')' : ''} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
-      <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}" required>
+      <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}">
+      </div>
       ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}
       <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>
       <label for="ns-mode">Permission mode</label><select id="ns-mode"><option value="auto" selected>auto (approve routine actions, ask about risky ones)</option><option value="default">default (ask for approvals)</option><option value="acceptEdits">acceptEdits</option><option value="plan">plan</option></select>
       <p class="full faint">Runs with your Claude settings and permission rules via the Agent SDK. Approvals Claude still needs (all of them outside auto mode) and questions appear here for an explicit decision. The directory must be inside the environment's approved roots.</p>
       <div class="full"><button class="btn primary" type="submit">${opts.resume ? 'Resume' : 'Start'}</button></div></form>`);
+  if ($('#ns-where')) fillWhere(opts.link || '');
   $('#ns-form').onsubmit = async (e) => {
     e.preventDefault();
-    const sel = $('#ns-env').selectedOptions[0];
+    const pick = $('input[name="ns-where"]:checked');
+    const ck = pick && pick.value !== 'other' ? JSON.parse(pick.value) : null;
+    const env = ck ? ck.env : $('#ns-env').value;
+    const cwd = ck ? ck.path : $('#ns-cwd').value.trim();
+    if (!cwd) { toast('Choose a checkout or enter a directory', true); return; }
+    const sel = [...$('#ns-env').options].find((o) => o.value === env);
     try {
-      const s = await api('/api/sessions/start', { env: $('#ns-env').value, cwd: $('#ns-cwd').value.trim(), prompt: $('#ns-prompt').value, resume: opts.resume || '',
+      const s = await api('/api/sessions/start', { env, cwd, prompt: $('#ns-prompt').value, resume: opts.resume || '',
         permission_mode: $('#ns-mode').value, workspace: sel?.dataset.ws || '', link_item: opts.link || '' });
       closeModal();
       toast('Session starting');
@@ -1141,6 +1196,33 @@ function openNewSession(opts = {}) {
       openSession(s.id);
     } catch (err) { toast(err.message, true); }
   };
+}
+
+// "Where" picker: saved checkouts ranked for the item being picked up.
+async function fillWhere(link) {
+  const box = $('#ns-where');
+  let r;
+  try { r = await api('/api/checkouts' + (link ? '?item=' + encodeURIComponent(link) : '')); } catch { return; }
+  if (!box.isConnected) return;
+  const list = r.checkouts || [];
+  if (!list.length) {
+    box.innerHTML = '<p class="faint">Tip: save your existing checkouts and worktrees to pick one here. <button class="btn small" type="button" id="ns-ck-setup">Set up checkouts…</button></p>';
+    $('#ns-ck-setup').onclick = () => openSettings('checkouts');
+    return;
+  }
+  const key = (c) => c.env + '\0' + c.path;
+  const multiEnv = new Set(list.map((c) => c.env)).size > 1;
+  const first = list.find((c) => key(c) === r.suggested) || list.find((c) => !c.missing && !c.busy?.length) || list[0];
+  const opt = (c) => `<label class="ck-opt${c.missing ? ' off' : ''}"><input type="radio" name="ns-where" value="${esc(JSON.stringify({ env: c.env, path: c.path }))}" ${c === first ? 'checked' : ''} ${c.missing ? 'disabled' : ''}>
+      ${checkoutLine(c, { env: multiEnv, best: key(c) === r.suggested })}${c === first && c.why?.length ? `<span class="faint ck-why">${esc(c.why.join(' · '))}</span>` : ''}</label>`;
+  const top = [first, ...list.filter((c) => c !== first)].slice(0, 3);
+  const rest = list.filter((c) => !top.includes(c));
+  box.innerHTML = `<fieldset class="ck-where"><legend>Where</legend>${top.map(opt).join('')}
+    ${rest.length ? `<details class="ck-rest"><summary>${rest.length} more checkout${rest.length > 1 ? 's' : ''}</summary>${rest.map(opt).join('')}</details>` : ''}
+    <label class="ck-opt"><input type="radio" name="ns-where" value="other"> Other directory…</label></fieldset>`;
+  const sync = () => { $('#ns-other').hidden = $('input[name="ns-where"]:checked')?.value !== 'other'; };
+  $$('input[name="ns-where"]', box).forEach((x) => { x.onchange = sync; });
+  sync();
 }
 
 // ---------------------------------------------------------------- events
