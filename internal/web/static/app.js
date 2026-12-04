@@ -132,10 +132,53 @@ function banner(msg) {
   b.textContent = msg || '';
 }
 
+// ---------------------------------------------------------------- agents menu
+// Closing a session panel leaves the session running; this menu gets you back.
+function allAgents() {
+  const out = [];
+  const walk = (rows) => (rows || []).forEach((r) => { out.push(r); walk(r.children); });
+  walk(S.ov?.tracked_agents);
+  walk(S.ov?.other_agents);
+  return out;
+}
+
+const LIVE_ST = ['running', 'waiting_input', 'waiting_approval'];
+function renderAgentsMenu() {
+  const all = allAgents();
+  const live = all.filter((s) => s.live && LIVE_ST.includes(s.status));
+  const waiting = live.filter((s) => s.status !== 'running').length;
+  const btn = $('#btn-agents');
+  btn.className = 'agents-btn' + (waiting ? ' waiting' : live.length ? ' working' : '');
+  btn.innerHTML = live.length ? `<span class="fx-agent-dot" aria-hidden="true"></span>${live.length} agent${live.length === 1 ? '' : 's'}${waiting ? ` · ${waiting} wait${waiting === 1 ? 's' : ''}` : ''}` : 'Agents';
+  const recent = all.filter((s) => !live.includes(s) && s.kind !== 'history' && s.observed_at)
+    .sort((a, b) => String(b.observed_at).localeCompare(String(a.observed_at))).slice(0, 6);
+  const row = (s) => `<button type="button" class="agents-row" data-session="${esc(s.id)}">${sessionStatus(s)}<span class="agents-name">${esc(s.name || s.session_id || s.id)}</span>
+    <span class="faint mono agents-where">${esc([s.repo, s.branch && '⎇ ' + s.branch].filter(Boolean).join(' ') || s.cwd || '')}</span></button>`;
+  $('#agents-pop').innerHTML = `${live.length ? `<h3>Running now</h3>${live.map(row).join('')}` : '<p class="faint">No agents running.</p>'}
+    ${recent.length ? `<h3>Recent</h3>${recent.map(row).join('')}` : ''}
+    <p class="faint agents-note">Closing a session panel never stops the session. Open it again here.</p>
+    <button type="button" class="btn small" id="agents-new">New session…</button>`;
+  $('#agents-new').onclick = () => { toggleAgents(false); openNewSession(); };
+}
+
+function toggleAgents(open) {
+  const pop = $('#agents-pop'), btn = $('#btn-agents');
+  open = open ?? pop.hidden;
+  pop.hidden = !open;
+  btn.setAttribute('aria-expanded', open);
+  if (open) pop.querySelector('button')?.focus();
+}
+$('#btn-agents').onclick = () => toggleAgents();
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.agents-menu')) { if (!$('#agents-pop').hidden) toggleAgents(false); return; }
+  if (e.target.closest('#agents-pop [data-session]')) toggleAgents(false);
+}, true);
+
 // ---------------------------------------------------------------- render
 function render() {
   const ov = S.ov;
   renderSync(ov.sync);
+  renderAgentsMenu();
   list('#attention', ov.attention, attRow, 'Nothing needs your attention.', '#c-att');
   list('#active-tickets', ov.active_tickets, ticketRow, 'No active tickets.', '#c-active');
   list('#active-projects', ov.active_projects, projectRow, 'No active projects.', '#c-proj');
@@ -928,7 +971,7 @@ async function renderSettingsTab(tab) {
   } else if (tab === 'keys') {
     el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['v', 'Switch between focus and list views'], ['j / k', 'Move selection in a list'],
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['Alt+↑ / Alt+↓', 'Reorder queue item'], ['p', 'Pin / unpin queue item'], ['d', 'Defer queue item one week'], ['r', 'Refresh all sources'],
-      ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+      ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session'], ['a', 'Agents: running and recent sessions']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
 }
 
@@ -1482,7 +1525,7 @@ $('#search').addEventListener('blur', () => setTimeout(closeSearch, 150));
 document.addEventListener('keydown', (e) => {
   if (e.target.id === 'composer-text' && consoleKey(e)) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-  if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (S.drawer) closeDrawer(); return; }
+  if (e.key === 'Escape') { if (!$('#agents-pop').hidden) { toggleAgents(false); $('#btn-agents').focus(); } else if (!$('#modal').hidden) closeModal(); else if (S.drawer) closeDrawer(); return; }
   if (!$('#modal').hidden) {
     if (e.key === 'Tab') { // keep focus inside the dialog
       const f = $$('#modal button, #modal input, #modal select, #modal textarea, #modal [tabindex]').filter((x) => !x.disabled && x.offsetParent);
@@ -1500,6 +1543,7 @@ document.addEventListener('keydown', (e) => {
   if (/^[0-9]$/.test(e.key) && tabs[+e.key]) { selectWorkspace(tabs[+e.key]); return; }
   switch (e.key) {
     case '/': e.preventDefault(); $('#search').focus(); break;
+    case 'a': e.preventDefault(); toggleAgents(); break;
     case '[': case ']': { const i = tabs.indexOf(S.ws); selectWorkspace(tabs[(i + (e.key === ']' ? 1 : -1) + tabs.length) % tabs.length]); break; }
     case 's': e.preventDefault(); $('#stream-select').focus(); break;
     case 'j': case 'k': {

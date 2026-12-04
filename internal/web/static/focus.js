@@ -76,8 +76,22 @@ function visibleSteps() {
   let steps = X.data.steps.filter((s) => !done[s.key]);
   if (X.epic) steps = steps.filter((s) => s.epics.includes(X.epic));
   if (X.filter) steps = steps.filter((s) => s.kind === X.filter);
+  // Work an agent is already doing goes after work nobody has picked up.
   const kept = steps.filter((s) => !skip[s.key]);
-  return kept.concat(steps.filter((s) => skip[s.key]));
+  return kept.filter((s) => !busy(s)).concat(kept.filter(busy), steps.filter((s) => skip[s.key]));
+}
+
+// busy: live agents cover every item of the step.
+function busy(st) {
+  return !!st.agents?.length && (st.items.length === 0 || st.items.every((r) => r.agent));
+}
+
+function agentBadge(st) {
+  if (!st.agents?.length) return '';
+  const waiting = st.agents.some((a) => a.status !== 'running');
+  const n = st.agents.length;
+  return `<button type="button" class="fx-agent ${waiting ? 'waiting' : 'working'}" data-fsess="${esc(st.agents[0].session_id)}" title="Open ${esc(st.agents[0].name || 'the agent session')}">
+    <span class="fx-agent-dot" aria-hidden="true"></span>${waiting ? (n > 1 ? `${n} agents, one waits for you` : 'Agent waits for you') : (n > 1 ? `${n} agents working` : 'Agent working')}</button>`;
 }
 
 function render() {
@@ -147,7 +161,7 @@ function epicRow(e, i) {
         <span class="fx-epic-t"><span class="fx-epic-n">${esc(e.title)}</span><span class="fx-n${e.steps ? '' : ' none'}">${e.steps ? e.steps + (e.steps === 1 ? ' step' : ' steps') : '—'}</span></span>
         ${i === 0 ? '<span class="fx-primary">Primary focus</span>' : ''}
         <span class="fx-bar" aria-hidden="true">${seg}</span>
-        <span class="fx-sum">${esc(sum)}</span>
+        <span class="fx-sum">${esc(sum)}${e.agents ? ` · <span class="fx-epic-agents"><span class="fx-agent-dot" aria-hidden="true"></span>${e.agents} agent${e.agents === 1 ? '' : 's'} working</span>` : ''}</span>
       </button>
       <span class="fx-move">
         <button type="button" class="btn tiny" data-move="up" data-id="${esc(e.id)}" ${i === 0 ? 'disabled' : ''} aria-label="Raise priority of ${esc(e.title)}">↑</button>
@@ -177,29 +191,30 @@ function stepRow(st, n, now, below, last) {
     return `<span class="fx-etag">${i >= 0 ? '#' + (i + 1) + ' ' : ''}${esc(epicName(e))}</span>`;
   }).join('');
   const items = (X.epic ? st.items.filter((r) => r.epic === X.epic) : st.items);
-  const chips = items.slice(0, 8).map((r) => `<button type="button" class="chip mono" data-fitem="${esc(r.id)}" title="${esc(r.title)}">${esc(r.ref)}</button>`).join('')
+  const chips = items.slice(0, 8).map((r) => `<button type="button" class="chip mono${r.agent ? ' on ' + r.agent : ''}" data-fitem="${esc(r.id)}" title="${esc(r.title)}${r.agent ? ' (an agent is on it)' : ''}">${r.agent ? '<span class="fx-agent-dot" aria-hidden="true"></span>' : ''}${esc(r.ref)}</button>`).join('')
     + (items.length > 8 ? `<span class="faint">+${items.length - 8}</span>` : '');
   const part = X.epic && items.length < st.items.length ? `${items.length} of ${st.items.length} ${items.length === 1 ? 'is' : 'are'} in this epic. ` : '';
   const hasURL = !!C.safeURL(st.url);
   const kind = (ACT[st.code] || [])[1];
+  const taken = busy(st);
   const rail = `<span class="fx-rail" aria-hidden="true">${last ? '' : `<span class="fx-line ${below ? 'gate' : k.cls}"></span>`}${now ? `<span class="fx-pulse ${k.cls}"></span>` : ''}<span class="fx-dot ${k.cls}${now ? ' now' : ''}">${n}</span></span>`;
   if (now) {
     return `<li class="fx-step now">${rail}<div class="fx-card">
-      <div class="fx-tags"><strong class="fx-now">Now</strong><span class="fx-tag ${k.cls}">${k.tag}</span>${etags}</div>
+      <div class="fx-tags"><strong class="fx-now">Now</strong><span class="fx-tag ${k.cls}">${k.tag}</span>${agentBadge(st)}${etags}</div>
       <h3>${esc(st.title)}</h3><p class="fx-why">${part}${esc(st.why)}</p>
       ${st.first ? `<p class="fx-first"><strong>Why first:</strong> ${esc(st.first)}</p>` : ''}
       ${chips ? `<div class="fx-chips">${chips}</div>` : ''}
       <div class="fx-acts">
-        <button type="button" class="btn primary" data-fact="${esc(st.key)}">${label}</button>
+        ${taken ? `<button type="button" class="btn primary" data-fsess="${esc(st.agents[0].session_id)}">Open agent</button>` : `<button type="button" class="btn primary" data-fact="${esc(st.key)}">${label}</button>`}
         ${kind === 'agent' && hasURL ? `<a class="btn" href="${esc(st.url)}" target="_blank" rel="noopener">Open</a>` : ''}
         <button type="button" class="btn" data-fdone="${esc(st.key)}">Mark done</button>
         <button type="button" class="btn" data-fskip="${esc(st.key)}">Skip for now</button>
       </div></div></li>`;
   }
-  return `<li class="fx-step${below ? ' below' : ''}">${rail}<div class="fx-row">
-    <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span><span class="fx-title">${esc(st.title)}</span></div>
+  return `<li class="fx-step${below ? ' below' : ''}${taken ? ' taken' : ''}">${rail}<div class="fx-row">
+    <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span>${agentBadge(st)}<span class="fx-title">${esc(st.title)}</span></div>
       <p class="fx-why">${part}${esc(st.why)}</p>${etags ? `<div class="fx-tags">${etags}</div>` : ''}</div>
-    <button type="button" class="btn" data-ffocus="${esc(st.key)}">${below ? 'Start anyway' : 'Do this now'}</button></div></li>`;
+    ${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}">Open agent</button>` : `<button type="button" class="btn" data-ffocus="${esc(st.key)}">${below ? 'Start anyway' : 'Do this now'}</button>`}</div></li>`;
 }
 
 // ------------------------------------------------------------------ events
@@ -207,7 +222,7 @@ function stepRow(st, n, now, below, last) {
 async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
-  const b = t.closest('[data-epic],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-move],[data-limit],[data-map],[data-unassigned]');
+  const b = t.closest('[data-epic],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-move],[data-limit],[data-map],[data-unassigned]');
   if (!b) return;
   const ds = b.dataset;
   if ('unassigned' in ds) {
@@ -221,6 +236,7 @@ async function onClick(e) {
   if (ds.ffilter) { X.filter = X.filter === ds.ffilter ? '' : ds.ffilter; render(); $(`#focus-view [data-ffilter="${ds.ffilter}"]`)?.focus(); return; }
   if ('fmore' in ds) { X.all = !X.all; render(); return; }
   if (ds.fitem) { C.openItem(ds.fitem); return; }
+  if (ds.fsess) { C.openSession(ds.fsess); return; }
   if (ds.map) { C.showView('const', { id: ds.map }); return; }
   if (ds.fdone || ds.fskip) {
     const key = ds.fdone || ds.fskip, name = ds.fdone ? 'focus.done' : 'focus.skip';
@@ -259,7 +275,11 @@ function runStep(st) {
   const [, kind] = ACT[st.code] || ['', 'url'];
   if (kind === 'session' && st.session_id) { C.openSession(st.session_id); return; }
   if (kind === 'cleanup') { C.openCleanup(); return; }
-  if (kind === 'agent') { C.openNewSession({ prompt: st.prompt || st.title, link: st.link || '' }); return; }
+  if (kind === 'agent') {
+    if (st.agents?.length && !confirm(`${st.agents.length === 1 ? 'An agent is' : st.agents.length + ' agents are'} already working on part of this. Start another one anyway?`)) { C.openSession(st.agents[0].session_id); return; }
+    C.openNewSession({ prompt: st.prompt || st.title, link: st.link || '' });
+    return;
+  }
   if (kind === 'item' && st.items[0]) { C.openItem(st.items[0].id); return; }
   if (C.safeURL(st.url)) window.open(st.url, '_blank', 'noopener');
   else if (st.items[0]) C.openItem(st.items[0].id);

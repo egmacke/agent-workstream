@@ -32,24 +32,33 @@ type FocusRef struct {
 	Title string `json:"title"`
 	URL   string `json:"url,omitempty"`
 	Epic  string `json:"epic"`
+	Agent string `json:"agent,omitempty"` // working | waiting: a live agent is on this item
+}
+
+// FocusAgent is a live agent session working on a step's items.
+type FocusAgent struct {
+	SessionID string `json:"session_id"`
+	Name      string `json:"name,omitempty"`
+	Status    string `json:"status"` // running | waiting_input | waiting_approval
 }
 
 type FocusStep struct {
-	Key       string     `json:"key"`
-	Kind      string     `json:"kind"` // need | blocked | next
-	Code      string     `json:"code"` // answer | fix_ci | rebase | respond | merge | request_review | review | get_reviews | finish | start | ask | check
-	Title     string     `json:"title"`
-	Why       string     `json:"why"`
-	First     string     `json:"first,omitempty"`
-	Starts    bool       `json:"starts"` // starts new work: sits below the capacity line
-	URL       string     `json:"url,omitempty"`
-	SessionID string     `json:"session_id,omitempty"`
-	Workspace string     `json:"workspace,omitempty"`
-	Items     []FocusRef `json:"items"`
-	Epics     []string   `json:"epics"` // every epic the step touches, its own items first
-	Unblocks  int        `json:"unblocks,omitempty"`
-	Prompt    string     `json:"prompt,omitempty"` // suggested agent prompt
-	Link      string     `json:"link,omitempty"`   // item to link an agent session to
+	Key       string       `json:"key"`
+	Kind      string       `json:"kind"` // need | blocked | next
+	Code      string       `json:"code"` // answer | fix_ci | rebase | respond | merge | request_review | review | get_reviews | finish | start | ask | check
+	Title     string       `json:"title"`
+	Why       string       `json:"why"`
+	First     string       `json:"first,omitempty"`
+	Starts    bool         `json:"starts"` // starts new work: sits below the capacity line
+	URL       string       `json:"url,omitempty"`
+	SessionID string       `json:"session_id,omitempty"`
+	Workspace string       `json:"workspace,omitempty"`
+	Items     []FocusRef   `json:"items"`
+	Epics     []string     `json:"epics"` // every epic the step touches, its own items first
+	Unblocks  int          `json:"unblocks,omitempty"`
+	Prompt    string       `json:"prompt,omitempty"` // suggested agent prompt
+	Link      string       `json:"link,omitempty"`   // item to link an agent session to
+	Agents    []FocusAgent `json:"agents,omitempty"` // live agents already on these items
 	rank      int
 	weight    int
 	order     int
@@ -74,6 +83,7 @@ type FocusEpic struct {
 	Counts    FocusCounts `json:"counts"`
 	Open      int         `json:"open"`
 	Steps     int         `json:"steps"`
+	Agents    int         `json:"agents,omitempty"` // live agents on this epic's work
 }
 
 type FocusSummary struct {
@@ -960,6 +970,7 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			}
 		}
 	}
+	markActive(d, steps, f.Epics)
 	if stkInstalled() {
 		for i := range steps {
 			if h := stkHint(steps[i].Code); h != "" && steps[i].Prompt != "" {
@@ -1013,4 +1024,69 @@ func joinPaths(ps []string) string {
 		names = append(names, filepath.Base(p))
 	}
 	return strings.Join(names, ", ")
+}
+
+// markActive flags steps, items and epics that a live agent is working on.
+// A session counts for the items it is linked to (or whose PR branch it is
+// on), and a story and its PRs share their agents.
+func markActive(d *dataset, steps []FocusStep, epics []FocusEpic) {
+	active := map[string][]FocusAgent{}
+	for _, s := range d.sessions {
+		if !s.Live || (s.Status != core.SRunning && s.Status != core.SWaitingInput && s.Status != core.SWaitingApproval) {
+			continue
+		}
+		ag := FocusAgent{SessionID: s.ID, Name: s.Name, Status: s.Status}
+		linked, _ := d.sessionLinks(s)
+		seen := map[string]bool{}
+		mark := func(id string) {
+			if !seen[id] {
+				seen[id] = true
+				active[id] = append(active[id], ag)
+			}
+		}
+		for _, r := range linked {
+			mark(r.ID)
+			for _, l := range d.out[r.ID] {
+				if l.Kind == core.LinkPR {
+					mark(l.Dst)
+				}
+			}
+			for _, l := range d.in[r.ID] {
+				if l.Kind == core.LinkPR {
+					mark(l.Src)
+				}
+			}
+		}
+	}
+	if len(active) == 0 {
+		return
+	}
+	epicAgents := map[string]map[string]bool{}
+	for i := range steps {
+		st := &steps[i]
+		seen := map[string]bool{}
+		for j := range st.Items {
+			ags := active[st.Items[j].ID]
+			if len(ags) == 0 {
+				continue
+			}
+			st.Items[j].Agent = "working"
+			for _, ag := range ags {
+				if ag.Status != core.SRunning {
+					st.Items[j].Agent = "waiting"
+				}
+				if ag.SessionID != st.SessionID && !seen[ag.SessionID] {
+					seen[ag.SessionID] = true
+					st.Agents = append(st.Agents, ag)
+				}
+				if epicAgents[st.Items[j].Epic] == nil {
+					epicAgents[st.Items[j].Epic] = map[string]bool{}
+				}
+				epicAgents[st.Items[j].Epic][ag.SessionID] = true
+			}
+		}
+	}
+	for i := range epics {
+		epics[i].Agents = len(epicAgents[epics[i].ID])
+	}
 }

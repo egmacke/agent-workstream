@@ -405,3 +405,27 @@ body.drawer-wide.drawer-open main { margin-right: min(1375px, 100vw); }
 .we-list .ck-meta { justify-content: flex-start; align-items: center; }
 .we-list pre { margin: 4px 0 0; white-space: pre-wrap; }
 .we-acts input { width: 12em; }
+
+/* live agents on focus work */
+.fx-agent { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--ok); color: var(--ok); background: var(--ok-bg); border-radius: 999px; padding: 1px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.fx-agent.waiting { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); }
+.fx-agent-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: fx-agent-pulse 1.6s ease-in-out infinite; }
+@keyframes fx-agent-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .fx-agent-dot { animation: none; } }
+.chip.on { border-color: var(--ok); color: var(--ok); gap: 5px; }
+.chip.on.waiting { border-color: var(--warn); color: var(--warn); }
+.fx-epic-agents { color: var(--ok); display: inline-flex; align-items: center; gap: 5px; }
+.fx-step.taken .fx-title { color: var(--muted); }
+
+/* agents menu */
+.agents-menu { position: relative; }
+.agents-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.agents-btn.working { border-color: var(--ok); color: var(--ok); background: var(--ok-bg); font-weight: 600; }
+.agents-btn.waiting { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); font-weight: 600; }
+.agents-pop { position: absolute; right: 0; top: calc(100% + 6px); width: min(460px, 92vw); max-height: 70vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 8px 24px rgb(0 0 0 / .18); padding: 10px; z-index: 30; display: grid; gap: 4px; }
+.agents-pop h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 6px 4px 2px; }
+.agents-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: center; text-align: left; border: 0; background: transparent; padding: 7px 8px; border-radius: var(--r); cursor: pointer; }
+.agents-row:hover, .agents-row:focus-visible { background: var(--panel-2); }
+.agents-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agents-where { grid-column: 2; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agents-note { font-size: 12px; margin: 6px 4px; }
