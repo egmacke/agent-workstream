@@ -274,6 +274,7 @@ function showDrawer(title) {
   d.hidden = false;
   document.body.classList.add('drawer-open');
   $('#drawer-title').textContent = title;
+  $('#drawer-body').classList.remove('sd');
   if (!showDrawer.prev || !d.contains(document.activeElement)) showDrawer.prev = document.activeElement;
 }
 function closeDrawer() {
@@ -543,15 +544,21 @@ async function refreshSession(full = false) {
   const composer = $('#composer-text');
   const draft = composer ? composer.value : '';
   const hadFocus = composer && document.activeElement === composer;
-  const oldScroll = $('#transcript');
+  const caret = composer ? [composer.selectionStart, composer.selectionEnd] : null;
+  const oldScroll = $('#console');
   const atBottom = !oldScroll || oldScroll.scrollTop + oldScroll.clientHeight >= oldScroll.scrollHeight - 20;
-  const prevT = full ? '' : (oldScroll ? oldScroll.innerHTML : '');
+  const prevT = full ? '' : ($('#transcript')?.innerHTML || '');
   $('#drawer-title').textContent = s.name || s.session_id || s.id;
   const pending = d.requests.filter((r) => r.state === 'pending');
   const done = d.requests.filter((r) => r.state !== 'pending').slice(0, 8);
-  const tx = d.transcript.map((t) => `<div class="t ${esc(t.kind)}"><span class="k">${esc(t.kind)}</span>${esc(t.text)}</div>`).join('');
-  if (d.transcript.length) S.transcriptAfter = d.transcript[d.transcript.length - 1].seq;
+  // Overlapping refreshes can return the same entries; keep only ones newer than what is shown.
+  const shown = prevT ? +($('#transcript .t:last-child')?.dataset.seq || 0) : 0;
+  const fresh = d.transcript.filter((t) => !t.seq || t.seq > shown);
+  const tx = fresh.map(consoleLine).join('');
+  S.transcriptAfter = Math.max(S.transcriptAfter || 0, shown, ...d.transcript.map((t) => t.seq || 0));
   const ctl = s.controllable;
+  const busy = s.live && s.status === 'running';
+  $('#drawer-body').classList.add('sd');
   const linked = (s.linked_to || []).map((l) => `<li><button class="small" data-item="${esc(l.id)}">${esc(l.ref)}</button> ${esc(l.title)}
       <button class="small" data-link="${esc(JSON.stringify({ src: l.id, dst: s.id, kind: 'session', origin: 'rejected' }))}" title="Unlink (kept across syncs)">unlink</button></li>`).join('');
   const refs = (s.linked_to || []).map((l) => `<button class="small" data-item="${esc(l.id)}" title="${esc(l.title)}">${esc(l.ref)}</button>`).join(' ');
@@ -573,19 +580,61 @@ async function refreshSession(full = false) {
     ${done.length ? `<h3>Recent decisions</h3>${done.map((r) => requestCard(r, false)).join('')}` : ''}
     ${(s.children || []).length ? `<h3>Subagents</h3><div class="list">${s.children.map((c) => sessionRow(c, true)).join('')}</div>` : ''}
     </details>
-    ${pending.length ? `<h3>Needs you (${pending.length})</h3>${pending.map((r) => requestCard(r, ctl)).join('')}` : ''}
-    ${s.last_output && !tx && !prevT ? `<div class="transcript"><div class="t assistant"><span class="k">last</span>${esc(s.last_output)}</div></div>` : ''}
-    <div class="transcript" id="transcript" aria-live="off">${prevT}${tx}${!prevT && !tx && !s.last_output ? '<div class="t faint">No output captured for this session.</div>' : ''}</div>
-    ${ctl ? `<div class="composer"><label class="sr" for="composer-text">Follow-up message</label><textarea id="composer-text" placeholder="Send a follow-up… (Ctrl+Enter)"></textarea><div class="composer-btns"><button class="btn primary" data-act="send">Send</button><button class="small" data-act="interrupt">Interrupt</button></div></div>`
+    <div class="console" id="console" aria-label="Agent console">
+      <div id="transcript" aria-live="off">${prevT}${tx}</div>
+      ${!prevT && !tx ? (s.last_output ? consoleLine({ kind: 'assistant', text: s.last_output }) : '<div class="t faint">No output captured for this session.</div>') : ''}
+      ${busy ? '<div class="con-live"><span class="con-cursor"></span> working…</div>' : ''}
+    </div>
+    ${pending.length ? `<div class="con-pending"><h3>Needs you (${pending.length})</h3>${pending.map((r) => requestCard(r, ctl)).join('')}</div>` : ''}
+    ${ctl ? `<div class="con-input"><span class="con-ps" aria-hidden="true">›</span><label class="sr" for="composer-text">Message Claude</label><textarea id="composer-text" rows="1" spellcheck="false" placeholder="Message Claude…"></textarea>
+        <button class="btn primary small" data-act="send">Send</button>${busy ? '<button class="small" data-act="interrupt">Interrupt</button>' : ''}</div>
+      <div class="con-hint faint">Enter to send · Shift+Enter for a new line · ↑ for earlier messages · Ctrl+C to interrupt</div>`
       : `<div class="unsupported"><strong>Not controllable from the dashboard.</strong> ${esc(s.control_reason || '')}
         ${safeURL(s.handoff_url) ? `<br><a href="${esc(s.handoff_url)}" target="_blank" rel="noopener noreferrer">Open in Remote Control ↗</a>` : ''}
         ${s.handoff_cmd ? `<br>Terminal handoff: <code>${esc(s.handoff_cmd)}</code> <button class="small" data-copy="${esc(s.handoff_cmd)}">copy</button>` : ''}
         ${s.session_id && !s.live && s.provider !== 'demo' ? `<br><button class="small" data-resume="${esc(s.session_id)}" data-cwd="${esc(s.cwd)}">Resume here (dashboard control)…</button>` : ''}</div>`}`;
   $('#sd-more').ontoggle = (e) => { S.sessionDetailsOpen = e.target.open; };
-  const t = $('#transcript');
+  const t = $('#console');
   if (t && atBottom) t.scrollTop = t.scrollHeight;
   const c2 = $('#composer-text');
-  if (c2) { c2.value = draft; if (hadFocus) c2.focus(); }
+  if (c2) {
+    c2.value = draft;
+    growInput(c2);
+    c2.oninput = () => growInput(c2);
+    if (hadFocus) { c2.focus(); c2.setSelectionRange(caret[0], caret[1]); }
+  }
+}
+
+const CON_PS = { user: '›', subagent: '↳', tool: '·', request: '?', result: '■', error: '!' };
+function consoleLine(t) {
+  return `<div class="t ${esc(t.kind)}"${t.seq ? ` data-seq="${+t.seq}"` : ''}><span class="k" aria-label="${esc(t.kind)}">${esc(CON_PS[t.kind] || '')}</span><span class="x">${esc(t.text)}</span></div>`;
+}
+
+function growInput(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 200) + 'px';
+}
+
+// Terminal-style keys for the console input. Returns true when handled.
+function consoleKey(e) {
+  const el = e.target;
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sessionAct('send'); return true; }
+  if (e.key === 'c' && e.ctrlKey && el.selectionStart === el.selectionEnd) { e.preventDefault(); sessionAct('interrupt'); return true; }
+  if (e.key === 'Escape') { el.blur(); return true; }
+  const up = e.key === 'ArrowUp' && !el.value.slice(0, el.selectionStart).includes('\n');
+  const down = e.key === 'ArrowDown' && !el.value.slice(el.selectionEnd).includes('\n');
+  if (!up && !down) return false;
+  const past = $$('#transcript .t.user .x').map((x) => x.textContent);
+  const h = S.hist && S.hist.id === S.drawer?.id ? S.hist : (S.hist = { id: S.drawer?.id, i: past.length, draft: '' });
+  if (h.i === past.length) h.draft = el.value;
+  const i = Math.max(0, Math.min(past.length, h.i + (up ? -1 : 1)));
+  if (i === h.i) return false;
+  e.preventDefault();
+  h.i = i;
+  el.value = i === past.length ? h.draft : past[i];
+  growInput(el);
+  el.setSelectionRange(el.value.length, el.value.length);
+  return true;
 }
 
 function requestCard(r, controllable) {
@@ -1292,6 +1341,8 @@ async function sessionAct(act) {
       if (!txt.trim()) return;
       await api('/api/sessions/send', { id, text: txt });
       $('#composer-text').value = '';
+      growInput($('#composer-text'));
+      S.hist = null;
     } else if (act === 'interrupt') {
       await api('/api/sessions/interrupt', { id });
       toast('Interrupt sent');
@@ -1305,6 +1356,14 @@ async function sessionAct(act) {
 
 $('#stream-select').addEventListener('change', (e) => selectWorkspace(S.ws, e.target.value));
 $('#drawer-close').onclick = closeDrawer;
+function setWide(on) {
+  document.body.classList.toggle('drawer-wide', on);
+  $('#drawer-wide').setAttribute('aria-pressed', on);
+  $('#drawer-wide').title = on ? 'Narrow panel' : 'Widen panel';
+  try { localStorage.setItem('drawer.wide', on ? '1' : ''); } catch {}
+}
+$('#drawer-wide').onclick = () => setWide(!document.body.classList.contains('drawer-wide'));
+setWide((() => { try { return localStorage.getItem('drawer.wide') === '1'; } catch { return false; } })());
 $('#modal-close').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 $('#btn-settings').onclick = () => openSettings();
@@ -1321,7 +1380,7 @@ $('#search').addEventListener('keydown', (e) => {
 });
 $('#search').addEventListener('blur', () => setTimeout(closeSearch, 150));
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.ctrlKey && e.target.id === 'composer-text') { sessionAct('send'); return; }
+  if (e.target.id === 'composer-text' && consoleKey(e)) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (S.drawer) closeDrawer(); return; }
   if (!$('#modal').hidden) {
