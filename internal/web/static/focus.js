@@ -160,8 +160,8 @@ function gateRow(s) {
   return `<li class="fx-step gate"><span class="fx-rail" aria-hidden="true"><span class="fx-line gate"></span></span>
     <div class="fx-gate">
       <div class="fx-gate-h"><span></span><strong>Capacity line</strong><span></span></div>
-      <p>You have ${s.in_flight} stories in flight; your limit is ${s.limit}. Steps below this line start new work. Leave them until you are under the limit, or hand them to a free agent (${Math.max(0, s.agent_slots - s.agents_running)} of ${s.agent_slots} slots free).</p>
-      <div class="fx-limit"><span>Limit on stories in flight</span>
+      <p>You have ${s.in_flight} things in flight${s.stacks ? ` (${s.in_flight_stories} stories; each of your ${s.stacks} PR stack${s.stacks === 1 ? '' : 's'} counts once)` : ''}; your limit is ${s.limit}. Steps below this line start new work. Leave them until you are under the limit, or hand them to a free agent (${Math.max(0, s.agent_slots - s.agents_running)} of ${s.agent_slots} slots free).</p>
+      <div class="fx-limit"><span>Limit on work in flight</span>
         <button type="button" class="btn tiny" data-limit="-1" aria-label="Lower limit">−</button><span class="mono">${s.limit}</span>
         <button type="button" class="btn tiny" data-limit="1" aria-label="Raise limit">+</button></div>
     </div></li>`;

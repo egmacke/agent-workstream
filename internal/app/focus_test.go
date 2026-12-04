@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
 	"testing"
 
 	"github.com/egmacke/agent-tracker/internal/claude"
+	"github.com/egmacke/agent-tracker/internal/core"
 	"github.com/egmacke/agent-tracker/internal/store"
 )
 
@@ -41,6 +43,9 @@ func TestFocusTiersAndPriority(t *testing.T) {
 		if len(s.Epics) == 0 && s.Code != "answer" {
 			t.Fatalf("step %q has no epic", s.Title)
 		}
+	}
+	if sm := f.Summary; sm.InFlight > sm.InFlightStory || (sm.Stacks > 0 && sm.InFlight >= sm.InFlightStory) {
+		t.Fatalf("a stack must count once toward WIP: %+v", sm)
 	}
 	if f.Summary.Limit != defaultWIPLimit || f.Summary.AgentSlots != defaultAgentSlot {
 		t.Fatalf("limits %+v", f.Summary)
@@ -112,5 +117,32 @@ func TestFocusRealData(t *testing.T) {
 			refs += r.Ref + " "
 		}
 		t.Logf("%2d [%s/%s starts=%v] %s | %s | %s| epics=%v", i+1, s.Kind, s.Code, s.Starts, s.Title, s.Why, refs, s.Epics)
+	}
+}
+
+// TestFocusStackCountsOnce builds three started stories whose PRs form one
+// stack, plus one story on its own: two units of work in flight.
+func TestFocusStackCountsOnce(t *testing.T) {
+	fc := &focusCtx{d: &dataset{items: map[string]core.Item{}, out: map[string][]core.Link{}, in: map[string][]core.Link{}},
+		mine: map[string]bool{}, prs: map[string][]core.Item{}}
+	var stories []core.Item
+	pr := func(n string) core.Item {
+		b, _ := json.Marshal(core.PRData{Number: 1})
+		return core.Item{ID: "github:w:pr:" + n, Kind: core.KindPR, StateType: core.StateStarted, Data: b}
+	}
+	for i, n := range []string{"1", "2", "3", "4"} {
+		st := core.Item{ID: "shortcut:w:story:" + n, Kind: core.KindStory, StateType: core.StateStarted}
+		stories = append(stories, st)
+		fc.mine[st.ID] = true
+		p := pr(n)
+		fc.prs[st.ID] = []core.Item{p}
+		if i > 0 && i < 3 {
+			base := "github:w:pr:" + []string{"1", "2", "3"}[i-1]
+			fc.d.out[p.ID] = append(fc.d.out[p.ID], core.Link{Src: p.ID, Dst: base, Kind: core.LinkStackedOn})
+		}
+	}
+	units, stacks := fc.inFlightUnits(stories)
+	if units != 2 || stacks != 1 {
+		t.Fatalf("units=%d stacks=%d, want 2 and 1", units, stacks)
 	}
 }
