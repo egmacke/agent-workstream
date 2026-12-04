@@ -15,10 +15,6 @@
     <div class="ws-tabs" id="ws-tabs" role="tablist" aria-label="Workspaces"></div>
     <label class="sr" for="stream-select">Workstream</label>
     <select id="stream-select" title="Workstream (s)"></select>
-    <div class="view-tabs" role="group" aria-label="View">
-      <button type="button" data-view="focus" aria-selected="true" title="Focus view (v)">Focus</button>
-      <button type="button" data-view="lists" aria-selected="false" title="List view (v)">Lists</button>
-    </div>
   </nav>
   <div class="search">
     <label class="sr" for="search">Search tickets, projects, PRs and sessions</label>
@@ -38,47 +34,6 @@
 <main id="main" tabindex="-1">
   <div id="focus-view" class="focus-view" hidden></div>
   <div id="const-view" class="flow-view const-view" hidden></div>
-  <div id="lists-view" hidden>
-  <section class="panel attention" aria-labelledby="h-att">
-    <header><h2 id="h-att">Needs attention</h2><span class="count" id="c-att"></span></header>
-    <div id="attention" class="list"></div>
-  </section>
-  <div class="grid two">
-    <section class="panel" aria-labelledby="h-active">
-      <header><h2 id="h-active">Active tickets</h2><span class="count" id="c-active"></span></header>
-      <div id="active-tickets" class="list"></div>
-    </section>
-    <section class="panel" aria-labelledby="h-proj">
-      <header><h2 id="h-proj">Active projects</h2><span class="count" id="c-proj"></span></header>
-      <div id="active-projects" class="list"></div>
-    </section>
-  </div>
-  <div class="grid two">
-    <section class="panel" aria-labelledby="h-nt">
-      <header><h2 id="h-nt">Next tickets</h2><span class="count" id="c-nt"></span><span class="hint">Alt+↑/↓ reorder · p pin · d defer</span></header>
-      <ol id="next-tickets" class="list queue" data-queue="tickets"></ol>
-      <details class="deferred"><summary>Deferred <span id="c-ntd"></span></summary><ol id="next-tickets-deferred" class="list queue" data-queue="tickets"></ol></details>
-    </section>
-    <section class="panel" aria-labelledby="h-np">
-      <header><h2 id="h-np">Next projects</h2><span class="count" id="c-np"></span></header>
-      <ol id="next-projects" class="list queue" data-queue="projects"></ol>
-      <details class="deferred"><summary>Deferred <span id="c-npd"></span></summary><ol id="next-projects-deferred" class="list queue" data-queue="projects"></ol></details>
-    </section>
-  </div>
-  <div class="grid two">
-    <section class="panel" aria-labelledby="h-ta">
-      <header><h2 id="h-ta">Agents on tracked work</h2><span class="count" id="c-ta"></span>
-        <button class="small" id="btn-new-session">New session</button></header>
-      <div id="tracked-agents" class="list"></div>
-    </section>
-    <section class="panel" aria-labelledby="h-oa">
-      <header><h2 id="h-oa">Other agents</h2><span class="count" id="c-oa"></span>
-        <button class="small" id="btn-claude-refresh" title="Re-detect Claude and poll now">Rescan</button></header>
-      <div id="other-agents" class="list"></div>
-      <p class="coverage" id="coverage"></p>
-    </section>
-  </div>
-  </div>
 </main>
 <aside id="drawer" class="drawer" aria-labelledby="drawer-title" hidden>
   <div class="drawer-head">

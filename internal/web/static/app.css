@@ -164,9 +164,6 @@ body.login { display: grid; place-items: center; min-height: 100vh; }
 .setup .usercode { font-size: 1.2em; letter-spacing: .08em; }
 
 /* ---------------------------------------------------------------- flow views */
-.view-tabs { display: flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r); padding: 2px; }
-.view-tabs button { border: 0; background: transparent; padding: 4px 12.5px; border-radius: 4px; cursor: pointer; color: var(--muted); }
-.view-tabs button[aria-selected="true"] { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); font-weight: 600; }
 .flow-view { padding: 17.5px; }
 .flow-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
 @media (max-width: 1000px) { .flow-wrap { grid-template-columns: minmax(0, 1fr); } }

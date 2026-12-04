@@ -131,18 +131,9 @@ When [stk](https://github.com/egmacke/stk) is installed, the prompts that Focus 
 
 New sessions start in Claude Code's `auto` permission mode by default: routine actions are approved by its classifier, and risky ones still come to you.
 
-### Lists
+### Ticket and session detail
 
-The **Lists** view (`v` switches) has these sections:
-
-| Section | What it shows |
-|---|---|
-| **Needs attention** | Blocked stories (with the blocker and its owner), review requests to you, CI failures, merge conflicts, change requests, Claude prompts awaiting approval or an answer, and sessions waiting for input. Each row shows who can act (you, someone else, or unknown), why it surfaced, the action, and the source link. |
-| **Active tickets / Active projects** | Stories, epics and Notion projects in active states, with status, owner, recent activity, linked PRs and the next required action. |
-| **Next tickets / Next projects** | Two independent ranked queues. Each is seeded from ready states, ownership and priority, and you can reorder, pin and defer items. |
-| **Agents on tracked work / Other agents** | Claude sessions linked to a ticket, PR or project, versus everything else. Each shows status, environment, repo, branch, worktree, pending input and reachability. Subagents nest under their parent. |
-
-Click any row to open the **ticket detail** or **session detail** panel. The overview stays where you left it.
+Click a story chip in a Focus step, or a search result, to open the **ticket detail** panel. Click a session (in **Your sessions**, the **Agents** menu or a step) to open the **session** panel. Focus stays where you left it.
 
 Ticket detail shows:
 - Tracked dependencies.
@@ -183,7 +174,6 @@ Your manual links and rejections are preserved across syncs. In the All workspac
 | `/` | Search tickets, projects, PRs and sessions |
 | `0`–`9`, `[` `]` | Switch workspace (`0` is All) |
 | `s` | Switch workstream |
-| `v` | Switch between the Focus and Lists views |
 | `a` | Agents: running and recent sessions |
 | `j` `k`, `Enter` | Move through rows, open detail |
 | `Alt+↑` `Alt+↓` | Reorder a queue item |

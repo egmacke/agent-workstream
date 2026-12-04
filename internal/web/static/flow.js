@@ -1,4 +1,4 @@
-// Views: focus (the ordered work list, focus.js), lists, and the
+// Views: focus (the ordered work list, focus.js) and the
 // constellation (one epic, its stories, their agents and pull requests;
 // blocked stories hang off what blocks them).
 // Everything is generated SVG; no inline styles or scripts (CSP), and
@@ -14,7 +14,7 @@ const F = { view: 'focus', cdata: null, cid: '', csel: '', blockers: false, layo
 
 export function initFlow(ctx) {
   C = ctx;
-  F.view = localStorage.getItem('view') === 'lists' ? 'lists' : 'focus';
+  F.view = 'focus';
   initFocus(ctx);
   $('#const-view').addEventListener('click', onConstClick);
 }
@@ -26,14 +26,12 @@ const n2 = (v) => Math.round(v * 10) / 10;
 
 export function currentView() { return F.view; }
 
-// showView switches between focus, lists and constellation.
+// showView switches between focus and constellation.
 export async function showView(view, opts = {}) {
+  if (view !== 'const') view = 'focus';
   F.view = view;
-  if (view !== 'const') localStorage.setItem('view', view);
-  $('#lists-view').hidden = view !== 'lists';
   $('#focus-view').hidden = view !== 'focus';
   $('#const-view').hidden = view !== 'const';
-  $$('[data-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === (view === 'const' ? 'focus' : view))));
   if (view === 'focus') await refreshFocus();
   if (view === 'const') await openConstellation(opts.id || F.cid, opts.sel || '');
 }
@@ -64,7 +62,7 @@ export async function openConstellation(id, sel = '') {
   if (sel) F.csel = sel;
   if (F.view !== 'const') {
     F.view = 'const';
-    $('#lists-view').hidden = true; $('#focus-view').hidden = true; $('#const-view').hidden = false;
+    $('#focus-view').hidden = true; $('#const-view').hidden = false;
   }
   history.replaceState(null, '', '#epic=' + encodeURIComponent(id));
   await loadConstellation(true);

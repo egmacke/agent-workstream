@@ -70,11 +70,8 @@ function who(actor) {
   return `<span class="who" title="Owner unknown">${esc((actor.names || []).join(', ') || 'unknown')}</span>`;
 }
 const prio = (p) => p ? `<span class="prio" title="Priority">P${p}</span>` : '';
-const wsTag = (id) => S.ws === 'all' && id ? `<span class="faint mono">${esc(wsName(id))}</span>` : '';
 const wsName = (id) => (S.boot?.workspaces.find((w) => w.id === id) || {}).name || id;
 const kindIcon = { story: '▸', epic: '◇', project: '▤', pr: '⑂', session: '◎' };
-const ATT_KIND = { blocked: ['bad', 'blocked'], review: ['info', 'review'], ci: ['bad', 'CI failing'], conflict: ['bad', 'conflict'], changes: ['warn', 'changes requested'],
-  claude_request: ['warn', 'Claude prompt'], claude_waiting: ['warn', 'Claude waiting'] };
 
 // ---------------------------------------------------------------- boot
 async function boot() {
@@ -119,7 +116,7 @@ async function loadOverview() {
     S.ov = ov;
     S.lastVersion = ov.version;
     render();
-    if (S.flowReady && currentView() !== 'lists') refreshFlowView();
+    if (S.flowReady) refreshFlowView();
     document.body.dataset.loadMs = Math.round(performance.now() - t0);
   } catch (e) {
     banner('Could not load overview: ' + e.message);
@@ -179,30 +176,8 @@ function render() {
   const ov = S.ov;
   renderSync(ov.sync);
   renderAgentsMenu();
-  list('#attention', ov.attention, attRow, 'Nothing needs your attention.', '#c-att');
-  list('#active-tickets', ov.active_tickets, ticketRow, 'No active tickets.', '#c-active');
-  list('#active-projects', ov.active_projects, projectRow, 'No active projects.', '#c-proj');
-  list('#next-tickets', ov.next_tickets.items, (r, i) => queueRow(r, i, 'tickets'), 'No ready tickets.', '#c-nt');
-  list('#next-tickets-deferred', ov.next_tickets.deferred, (r, i) => queueRow(r, i, 'tickets', true), 'None deferred.', '#c-ntd');
-  list('#next-projects', ov.next_projects.items, (r, i) => queueRow(r, i, 'projects'), 'No upcoming projects.', '#c-np');
-  list('#next-projects-deferred', ov.next_projects.deferred, (r, i) => queueRow(r, i, 'projects', true), 'None deferred.', '#c-npd');
-  list('#tracked-agents', ov.tracked_agents, sessionRows, 'No agents on tracked work.', '#c-ta');
-  list('#other-agents', ov.other_agents, sessionRows, 'No other agents discovered.', '#c-oa');
-  const caps = S.boot.capabilities || {};
-  $('#coverage').textContent = (caps.agents_json ? '' : 'Local discovery unavailable: ' + (caps.agents_error || 'claude CLI not detected') + '. ')
-    + (ov.history_agents ? `${ov.history_agents} sessions from history (not running). ` : '') + (ov.coverage || '');
   const failing = ov.sync.filter((s) => s.enabled && s.error);
   banner(failing.length ? `Showing cached data. ${failing.map((s) => `${wsName(s.workspace)}/${s.source}: ${s.error}`).join(' · ')}` : (ov.truncated || []).join(' · '));
-  if (S.selected) { const el = document.querySelector(`[data-key="${CSS.escape(S.selected)}"]`); if (el) el.classList.add('selected'); }
-}
-
-function list(sel, rows, fn, empty, countSel) {
-  const el = $(sel);
-  rows = rows || [];
-  if (countSel) $(countSel).textContent = rows.length ? `(${rows.length})` : '';
-  const limit = S.limits[sel] || 50;
-  if (!rows.length) { el.innerHTML = `<div class="empty">${esc(empty)}</div>`; return; }
-  el.innerHTML = rows.slice(0, limit).map(fn).join('') + (rows.length > limit ? `<button class="more" data-more="${esc(sel)}">Show ${Math.min(50, rows.length - limit)} more of ${rows.length - limit}</button>` : '');
 }
 
 function renderSync(rows) {
@@ -221,72 +196,11 @@ function renderSync(rows) {
   }).join('');
 }
 
-function attRow(a) {
-  const [cls, label] = ATT_KIND[a.kind] || ['idle', a.kind];
-  const key = 'att:' + a.key;
-  const open = a.item_id ? `data-item="${esc(a.item_id)}"` : a.session_id ? `data-session="${esc(a.session_id)}"` : '';
-  const url = safeURL(a.url);
-  return `<div class="row" tabindex="0" data-key="${esc(key)}" ${open}>
-    <span class="st ${cls}">${esc(label)}</span>
-    <span class="title">${esc(a.title)}</span>
-    <span class="right">${who(a.actor)} ${basis(a.basis)}</span>
-    <span class="sub"><span>${esc(a.reason)}</span><span>→ <strong>${esc(a.action)}</strong></span>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">source ↗</a>` : ''}${wsTag(a.workspace)}${time(a.at)}</span>
-  </div>`;
-}
-
-function prMini(p) {
-  return `<span class="mono" title="${esc(p.action.label)} — ${esc(p.action.evidence)}">${esc(p.ref)} <span class="st ${actCls(p.action.code)}">${esc(p.action.label)}</span></span>`;
-}
 function actCls(code) {
   return { blocked: 'bad', fix_ci: 'bad', resolve_conflicts: 'bad', respond_changes: 'warn', review_requested: 'info', request_review: 'warn', mark_ready: 'idle',
     await_review: 'idle', ready_to_merge: 'ok', wait_ci: 'idle', open_pr: 'warn', start: 'idle', merge_blocked: 'warn', merged: 'ok' }[code] || 'idle';
 }
 
-function ticketRow(r) {
-  const key = 'item:' + r.id;
-  return `<div class="row" tabindex="0" data-key="${esc(key)}" data-item="${esc(r.id)}">
-    <span class="ref">${esc(r.ref)}</span>
-    <span class="title">${esc(r.title)}</span>
-    <span class="right">${prio(r.priority)} ${stateBadge(r.state_type, r.state)}</span>
-    <span class="sub">
-      <span class="st ${actCls(r.next.code)}" title="${esc(r.next.evidence)}">${esc(r.next.label)}</span>${who(r.next.actor)}
-      ${r.epic ? `<span class="faint">${esc(r.epic.title)}</span>` : ''}
-      ${r.sessions ? `<span class="faint">◎ ${r.sessions}</span>` : ''}
-      <span>${esc((r.owners || []).join(', ') || 'unowned')}</span>
-      ${r.activity ? `<span class="faint">${esc(r.activity)}</span>` : ''}${time(r.updated_at)}${basis(r.basis)}${wsTag(r.workspace)}
-    </span></div>`;
-}
-
-function projectRow(r) {
-  const key = 'item:' + r.id;
-  return `<div class="row" tabindex="0" data-key="${esc(key)}" data-item="${esc(r.id)}">
-    <span class="kind-icon" title="${esc(r.kind)}">${kindIcon[r.kind] || '·'}</span>
-    <span class="title">${esc(r.title)}</span>
-    <span class="right">${stateBadge(r.state_type, r.state)}</span>
-    <span class="sub"><span class="mono">${esc(r.provider)}</span>${r.progress ? `<span>${esc(r.progress)}</span>` : ''}
-      ${(r.mapped || []).map((m) => `<span class="faint" title="Mapped record">⇄ ${esc(m.ref === 'notion' ? 'Notion: ' + m.title : m.ref)}</span>`).join('')}
-      <span>${esc((r.owners || []).join(', '))}</span>${time(r.updated_at)}${basis(r.basis)}${wsTag(r.workspace)}</span></div>`;
-}
-
-function queueRow(r, i, queue, deferred = false) {
-  const key = `q:${queue}:${r.id}`;
-  return `<li class="row" tabindex="0" data-key="${esc(key)}" data-item="${esc(r.id)}" data-queue="${queue}" data-id="${esc(r.id)}">
-    <span class="pos">${deferred ? '⏸' : (r.pinned ? '<span class="pin" title="Pinned">📌</span>' : i + 1)}</span>
-    <span class="title">${r.kind === 'story' ? `<span class="ref">${esc(r.ref)}</span> ` : `<span class="kind-icon">${kindIcon[r.kind] || ''}</span>`}${esc(r.title)}</span>
-    <span class="right">
-      <span class="qbtns" role="group" aria-label="Queue controls">
-        ${deferred ? `<button data-q="undefer" title="Bring back">↩</button>` : `<button data-q="up" title="Move up (Alt+↑)">↑</button><button data-q="down" title="Move down (Alt+↓)">↓</button>
-        <button data-q="pin" title="${r.pinned ? 'Unpin' : 'Pin'} (p)">${r.pinned ? 'unpin' : 'pin'}</button><button data-q="defer" title="Defer one week (d)">defer</button>`}
-        ${r.ranked ? `<button data-q="reset" title="Back to seeded order">reset</button>` : ''}
-      </span>${prio(r.priority)} ${stateBadge(r.state_type, r.state)}</span>
-    <span class="sub">${r.epic ? `<span class="faint">${esc(r.epic.title)}</span>` : ''}<span>${esc((r.owners || []).join(', ') || 'unowned')}</span>
-      ${r.deferred_until ? `<span>until ${esc(new Date(r.deferred_until).toLocaleDateString())}</span>` : ''}${r.ranked ? '<span class="faint">manual order</span>' : ''}${basis(r.basis)}${wsTag(r.workspace)}</span>
-  </li>`;
-}
-
-function sessionRows(s) {
-  return sessionRow(s) + (s.children || []).map((c) => sessionRow(c, true)).join('');
-}
 function sessionRow(s, child = false) {
   const key = 'sess:' + s.id;
   const linked = (s.linked_to || []).map((l) => `<span class="mono">${esc(l.ref)}</span>`).join(' ');
@@ -739,34 +653,6 @@ async function decide(btn) {
 }
 
 // ---------------------------------------------------------------- queue actions
-async function queueAction(li, act) {
-  const queue = li.dataset.queue, id = li.dataset.id;
-  const ol = li.parentElement;
-  try {
-    if (act === 'up' || act === 'down') {
-      const ids = $$('li[data-id]', ol).map((x) => x.dataset.id);
-      const i = ids.indexOf(id), j = act === 'up' ? i - 1 : i + 1;
-      if (j < 0 || j >= ids.length) return;
-      [ids[i], ids[j]] = [ids[j], ids[i]];
-      S.selected = `q:${queue}:${id}`;
-      await api('/api/queue/order', { queue, ids });
-    } else if (act === 'pin') {
-      const pinned = !li.querySelector('.pin');
-      await api('/api/queue/flags', { queue, id, pinned });
-    } else if (act === 'defer') {
-      const until = new Date(Date.now() + 7 * 86400e3).toISOString();
-      await api('/api/queue/flags', { queue, id, defer_until: until });
-      toast('Deferred for one week');
-    } else if (act === 'undefer') {
-      await api('/api/queue/flags', { queue, id, defer_until: 'none' });
-    } else if (act === 'reset') {
-      await api('/api/queue/flags', { queue, id, reset_rank: true });
-    }
-    await loadOverview();
-    const el = document.querySelector(`[data-key="${CSS.escape(`q:${queue}:${id}`)}"]`);
-    if (el) el.focus();
-  } catch (e) { toast(e.message, true); }
-}
 
 // ---------------------------------------------------------------- search
 let searchTimer;
@@ -985,8 +871,8 @@ async function renderSettingsTab(tab) {
     const d = await api('/api/diagnostics');
     el.innerHTML = `<pre class="mono">${esc(JSON.stringify(d, null, 2))}</pre>`;
   } else if (tab === 'keys') {
-    el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['v', 'Switch between focus and list views'], ['j / k', 'Move selection in a list'],
-      ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['Alt+↑ / Alt+↓', 'Reorder queue item'], ['p', 'Pin / unpin queue item'], ['d', 'Defer queue item one week'], ['r', 'Refresh all sources'],
+    el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['j / k', 'Move selection in a list'],
+      ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['r', 'Refresh all sources'],
       ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session'], ['a', 'Agents: running and recent sessions']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
 }
@@ -1437,14 +1323,8 @@ async function fillWhere(link) {
 document.addEventListener('click', async (e) => {
   const t = e.target;
   if (t.closest('a')) return;
-  const view = t.closest('[data-view]');
-  if (view) { showView(view.dataset.view); return; }
   const ws = t.closest('[data-ws]');
   if (ws) { selectWorkspace(ws.dataset.ws); return; }
-  const more = t.closest('[data-more]');
-  if (more) { S.limits[more.dataset.more] = (S.limits[more.dataset.more] || 50) + 50; render(); return; }
-  const q = t.closest('[data-q]');
-  if (q) { e.stopPropagation(); queueAction(q.closest('li'), q.dataset.q); return; }
   const sync = t.closest('[data-sync]');
   if (sync) { api('/api/sync', { workspace: S.ws, source: sync.dataset.sync }).then(() => toast('Refreshing ' + sync.dataset.sync)).catch((er) => toast(er.message, true)); return; }
   const dec = t.closest('[data-decide]');
@@ -1528,8 +1408,6 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') clos
 $('#btn-settings').onclick = () => openSettings();
 $('#btn-theme').onclick = () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; applyTheme(next); api('/api/settings', { theme: next }).catch(() => {}); };
 $('#btn-refresh').onclick = () => api('/api/sync', { workspace: S.ws }).then(() => toast('Refreshing all sources')).catch((e) => toast(e.message, true));
-$('#btn-new-session').onclick = () => openNewSession();
-$('#btn-claude-refresh').onclick = () => api('/api/claude/refresh', {}).then(async (c) => { S.boot.capabilities = c; await loadOverview(); toast('Rescanned'); }).catch((e) => toast(e.message, true));
 $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
 $('#search').addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); moveSearch(1); }
@@ -1551,10 +1429,8 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   const row = e.target.closest?.('.row');
-  if (row && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && row.dataset.queue) { e.preventDefault(); queueAction(row, e.key === 'ArrowUp' ? 'up' : 'down'); return; }
   if (row && e.key === 'Enter') { e.preventDefault(); row.click(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (row && row.dataset.queue && (e.key === 'p' || e.key === 'd')) { queueAction(row, e.key === 'p' ? 'pin' : 'defer'); return; }
   const tabs = ['all', ...S.boot.workspaces.map((w) => w.id)];
   if (/^[0-9]$/.test(e.key) && tabs[+e.key]) { selectWorkspace(tabs[+e.key]); return; }
   switch (e.key) {
@@ -1569,7 +1445,6 @@ document.addEventListener('keydown', (e) => {
       if (n) { n.focus(); selectRow(n); }
       break;
     }
-    case 'v': showView(currentView() === 'lists' ? 'focus' : 'lists'); break;
     case 'r': $('#btn-refresh').click(); break;
     case 't': $('#btn-theme').click(); break;
     case ',': openSettings(); break;
