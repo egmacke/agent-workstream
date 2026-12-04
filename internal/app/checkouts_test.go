@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egmacke/agent-tracker/internal/core"
 )
@@ -126,5 +127,42 @@ func TestCheckouts(t *testing.T) {
 	}
 	if none := a.ListCheckouts(""); none.Suggested != "" || len(none.Checkouts) != 4 {
 		t.Errorf("unranked list %+v", none)
+	}
+
+	// An earlier session for a sibling story in the same epic ran in
+	// "other": it now wins over the branch match.
+	var epic, sibling string
+	for _, l := range links {
+		if l.Kind == core.LinkEpic && l.Src == story.ID {
+			epic = l.Dst
+		}
+	}
+	for _, l := range links {
+		if l.Kind == core.LinkEpic && l.Dst == epic && l.Src != story.ID {
+			sibling = l.Src
+		}
+	}
+	if epic == "" || sibling == "" {
+		t.Skip("demo story has no epic siblings")
+	}
+	now := time.Now()
+	if err := a.Store.SaveSession(core.Session{ID: "local:prev", Env: "here", Cwd: filepath.Join(other, "sub"), StartedAt: now, LastActivity: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.SetManualLink("synap-demo", core.Link{Src: sibling, Dst: "local:prev", Kind: core.LinkSession}, core.OriginManual); err != nil {
+		t.Fatal(err)
+	}
+	l = a.ListCheckouts(story.ID)
+	if l.Checkouts[0].Path != other || !strings.HasPrefix(strings.Join(l.Checkouts[0].Why, ","), "used last for") {
+		t.Fatalf("previous checkout not preferred: %+v", l.Checkouts[0])
+	}
+
+	// Not saved: the directory itself is offered.
+	_ = os.MkdirAll(filepath.Join(root, "scratch"), 0o755)
+	_ = a.Store.SaveSession(core.Session{ID: "local:prev2", Env: "here", Cwd: filepath.Join(root, "scratch"), StartedAt: now.Add(time.Minute), LastActivity: now.Add(time.Minute)})
+	_ = a.Store.SetManualLink("synap-demo", core.Link{Src: story.ID, Dst: "local:prev2", Kind: core.LinkSession}, core.OriginManual)
+	l = a.ListCheckouts(story.ID)
+	if c := l.Checkouts[0]; c.Path != filepath.Join(root, "scratch") || !c.Unsaved || l.Suggested != "here\x00"+c.Path {
+		t.Fatalf("unsaved previous directory not offered first: %+v", c)
 	}
 }

@@ -937,7 +937,7 @@ function localEnvs() {
 
 function checkoutLine(c, o = {}) {
   return `<span class="ck-main"><b>${esc(c.label || c.path.split('/').pop())}</b> <span class="mono faint">${esc(c.path)}</span></span>
-    <span class="ck-meta">${o.best ? '<span class="st ok">best match</span> ' : ''}${[o.env !== false && c.env, c.repo, c.branch && '⎇ ' + c.branch, c.missing && 'missing', c.busy?.length && 'agent running'].filter(Boolean).map((x) => `<span class="basis">${esc(x)}</span>`).join(' ')}</span>`;
+    <span class="ck-meta">${o.best ? '<span class="st ok">best match</span> ' : ''}${[o.env !== false && c.env, c.repo, c.branch && '⎇ ' + c.branch, c.unsaved && 'not saved', c.missing && 'missing', c.busy?.length && 'agent running'].filter(Boolean).map((x) => `<span class="basis">${esc(x)}</span>`).join(' ')}</span>`;
 }
 
 async function renderCheckouts(el, found) {
@@ -1226,8 +1226,20 @@ function openNewSession(opts = {}) {
       <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>
       <label for="ns-mode">Permission mode</label><select id="ns-mode"><option value="auto" selected>auto (approve routine actions, ask about risky ones)</option><option value="default">default (ask for approvals)</option><option value="acceptEdits">acceptEdits</option><option value="plan">plan</option></select>
       <p class="full faint">Runs with your Claude settings and permission rules via the Agent SDK. Approvals Claude still needs (all of them outside auto mode) and questions appear here for an explicit decision. The directory must be inside the environment's approved roots.</p>
-      <div class="full"><button class="btn primary" type="submit">${opts.resume ? 'Resume' : 'Start'}</button></div></form>`);
-  if ($('#ns-where')) fillWhere(opts.link || '');
+      <div class="full"><button class="btn primary ns-go" type="submit" id="ns-go">${opts.resume ? 'Resume' : 'Start'}</button> <span class="faint" id="ns-auto"></span></div></form>`);
+  const prompt = $('#ns-prompt');
+  fitPrompt(prompt);
+  prompt.addEventListener('input', () => fitPrompt(prompt));
+  const where = $('#ns-where') ? fillWhere(opts.link || '') : Promise.resolve();
+  // A prefilled prompt and a chosen checkout start by themselves after 5s
+  // unless you touch the dialog.
+  if (!opts.resume && (opts.prompt || '').trim()) {
+    where.then(() => {
+      const pick = $('input[name="ns-where"]:checked');
+      if (!pick || pick.value === 'other' || !$('#ns-form')?.isConnected) return;
+      autoStart($('#ns-form'), 5);
+    });
+  }
   $('#ns-form').onsubmit = async (e) => {
     e.preventDefault();
     const pick = $('input[name="ns-where"]:checked');
@@ -1245,6 +1257,33 @@ function openNewSession(opts = {}) {
       openSession(s.id);
     } catch (err) { toast(err.message, true); }
   };
+}
+
+function fitPrompt(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight + 4, Math.round(window.innerHeight * 0.5)) + 'px';
+}
+
+// Counts down on the Start button, then submits. Any key, click or edit in
+// the dialog, or closing it, cancels.
+function autoStart(form, secs) {
+  const btn = $('#ns-go', form), note = $('#ns-auto', form), modal = $('#modal');
+  let left = secs, timer = 0;
+  const show = () => { btn.textContent = `Start in ${left}s`; btn.classList.add('counting'); btn.style.setProperty('--left', left / secs); note.textContent = 'Click or press any key to stay here.'; };
+  const stop = () => {
+    clearInterval(timer);
+    ['pointerdown', 'keydown', 'input'].forEach((t) => modal.removeEventListener(t, stop, true));
+    if (form.isConnected) { btn.textContent = 'Start'; btn.classList.remove('counting'); note.textContent = ''; }
+  };
+  ['pointerdown', 'keydown', 'input'].forEach((t) => modal.addEventListener(t, stop, true));
+  show();
+  timer = setInterval(() => {
+    if (!form.isConnected || modal.hidden) { stop(); return; }
+    left -= 1;
+    if (left > 0) { show(); return; }
+    stop();
+    form.requestSubmit();
+  }, 1000);
 }
 
 // "Where" picker: saved checkouts ranked for the item being picked up.
@@ -1422,3 +1461,11 @@ boot().then(() => {
   const m = location.hash.match(/^#(item|session)=(.+)$/);
   if (m) (m[1] === 'item' ? openItem : openSession)(decodeURIComponent(m[2]), false);
 }).catch((e) => banner('Failed to start: ' + e.message));
+
+// The drawer and sticky columns sit below the top bar, whose height follows the font size.
+{
+  const bar = $('.top');
+  const setTop = () => document.documentElement.style.setProperty('--top-h', bar.offsetHeight + 'px');
+  new ResizeObserver(setTop).observe(bar);
+  setTop();
+}

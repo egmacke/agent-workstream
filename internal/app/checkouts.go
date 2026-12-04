@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/egmacke/agent-tracker/internal/claude"
 	"github.com/egmacke/agent-tracker/internal/core"
@@ -31,9 +32,20 @@ type CheckoutView struct {
 	Kind    string   `json:"kind"`             // local | ssh
 	Branch  string   `json:"branch,omitempty"` // current branch (local only)
 	Missing bool     `json:"missing,omitempty"`
+	Unsaved bool     `json:"unsaved,omitempty"` // not a saved checkout: where earlier work ran
 	Busy    []string `json:"busy,omitempty"` // ids of live sessions running in it
 	Score   int      `json:"score"`
 	Why     []string `json:"why,omitempty"`
+	prev    *prevUse
+}
+
+func contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckoutList is the picker payload.
@@ -171,13 +183,42 @@ func (a *App) ListCheckouts(itemID string) CheckoutList {
 				}
 			}
 		}
+		res.Checkouts = append(res.Checkouts, v)
+	}
+	// Where earlier work for this story or epic ran: boost the checkout
+	// holding it, or offer the directory itself when it is not saved.
+	if len(want.prev) > 0 {
+		p := want.prev[0]
+		hit := false
+		for i := range res.Checkouts {
+			if res.Checkouts[i].Env == p.env && under(p.cwd, res.Checkouts[i].Path) {
+				res.Checkouts[i].prev = &p
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			if env, ok := a.envByID(p.env); ok && env.Kind != "ssh" {
+				dir := p.cwd
+				if wt := claude.LookupGit(p.cwd).Worktree; wt != "" {
+					dir = wt
+				}
+				if st, err := os.Stat(dir); err == nil && st.IsDir() && insideRoots(env, dir) {
+					g := claude.LookupGit(dir)
+					res.Checkouts = append(res.Checkouts, CheckoutView{Checkout: Checkout{Env: env.ID, Path: dir, Label: filepath.Base(dir), Repo: repoName(g.Repo)},
+						Kind: "local", Branch: g.Branch, Unsaved: true, prev: &p})
+				}
+			}
+		}
+	}
+	for i := range res.Checkouts {
+		v := &res.Checkouts[i]
 		for _, s := range sessions {
-			if s.Live && s.Env == c.Env && s.Status != core.SCompleted && s.Status != core.SFailed && s.Status != core.SStopped && under(s.Cwd, c.Path) {
+			if s.Live && s.Env == v.Env && s.Status != core.SCompleted && s.Status != core.SFailed && s.Status != core.SStopped && under(s.Cwd, v.Path) && !contains(v.Busy, s.ID) {
 				v.Busy = append(v.Busy, s.ID)
 			}
 		}
-		scoreCheckout(&v, want)
-		res.Checkouts = append(res.Checkouts, v)
+		scoreCheckout(v, want)
 	}
 	sort.SliceStable(res.Checkouts, func(i, j int) bool { return res.Checkouts[i].Score > res.Checkouts[j].Score })
 	if want.any() && len(res.Checkouts) > 0 && res.Checkouts[0].Score > 0 {
@@ -192,6 +233,7 @@ func under(p, dir string) bool {
 }
 
 type checkoutWant struct {
+	prev     []prevUse       // where earlier sessions for this item or its epic ran, newest first
 	refs     []string        // story refs, lower case (sc-123)
 	branches map[string]bool // PR head refs
 	repos    map[string]bool // repos of linked PRs
@@ -199,7 +241,7 @@ type checkoutWant struct {
 }
 
 func (w checkoutWant) any() bool {
-	return len(w.refs)+len(w.branches)+len(w.repos)+len(w.wsRepos) > 0
+	return len(w.refs)+len(w.branches)+len(w.repos)+len(w.wsRepos)+len(w.prev) > 0
 }
 
 // checkoutWants collects what a good checkout for item looks like: its
@@ -229,25 +271,113 @@ func (a *App) checkoutWants(itemID string) checkoutWant {
 			}
 		}
 	}
+	links, _ := a.Store.Links(it.Workspace)
 	if it.Kind == "pr" {
 		addPR(it)
-		return w
-	}
-	if it.Ref != "" {
-		w.refs = append(w.refs, strings.ToLower(it.Ref))
-	}
-	links, _ := a.Store.Links(it.Workspace)
-	for _, l := range links {
-		if l.Src == it.ID && l.Kind == core.LinkPR {
-			if p, ok := a.Store.Item(l.Dst); ok {
-				addPR(p)
+	} else {
+		if it.Ref != "" {
+			w.refs = append(w.refs, strings.ToLower(it.Ref))
+		}
+		for _, l := range links {
+			if l.Src == it.ID && l.Kind == core.LinkPR {
+				if p, ok := a.Store.Item(l.Dst); ok {
+					addPR(p)
+				}
 			}
 		}
 	}
+	w.prev = a.previousUses(it, links)
 	return w
 }
 
+// prevUse is where an earlier session for the same story or epic ran.
+type prevUse struct {
+	env, cwd string
+	at       time.Time
+	same     bool // the session was for this very item
+	epic     string
+}
+
+// previousUses finds sessions linked to the item, to stories (or their
+// PRs) in the item's epic, or to the epic itself, newest first.
+func (a *App) previousUses(it core.Item, links []core.Link) []prevUse {
+	epicOf := map[string]string{} // story -> epic
+	storyOfPR := map[string]string{}
+	for _, l := range links {
+		switch l.Kind {
+		case core.LinkEpic:
+			epicOf[l.Src] = l.Dst
+		case core.LinkPR:
+			storyOfPR[l.Dst] = l.Src
+		}
+	}
+	story := it.ID
+	if s, ok := storyOfPR[it.ID]; ok {
+		story = s
+	}
+	epic := epicOf[story]
+	if it.Kind == "epic" {
+		epic = it.ID
+	}
+	inScope := func(src string) (bool, bool) {
+		if src == it.ID || src == story {
+			return true, true
+		}
+		if s, ok := storyOfPR[src]; ok {
+			src = s
+		}
+		return epic != "" && (src == epic || epicOf[src] == epic), false
+	}
+	sessions, _ := a.Store.Sessions()
+	byID := make(map[string]core.Session, len(sessions))
+	for _, s := range sessions {
+		byID[s.ID] = s
+	}
+	var out []prevUse
+	seen := map[string]bool{}
+	for _, l := range links {
+		if l.Kind != core.LinkSession || l.Origin == core.OriginRejected {
+			continue
+		}
+		ok, same := inScope(l.Src)
+		s, found := byID[l.Dst]
+		if !ok || !found || s.Cwd == "" || seen[s.ID] {
+			continue
+		}
+		seen[s.ID] = true
+		at := s.LastActivity
+		if at.IsZero() {
+			at = s.StartedAt
+		}
+		epicTitle := ""
+		if e, ok := a.Store.Item(epic); ok {
+			epicTitle = e.Title
+		}
+		out = append(out, prevUse{env: s.Env, cwd: s.Cwd, at: at, same: same, epic: epicTitle})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].same != out[j].same {
+			return out[i].same
+		}
+		return out[i].at.After(out[j].at)
+	})
+	return out
+}
+
 func scoreCheckout(v *CheckoutView, w checkoutWant) {
+	if p := v.prev; p != nil {
+		if p.same {
+			v.Score += 12
+			v.Why = append(v.Why, "used for this story's last session")
+		} else {
+			v.Score += 10
+			what := "this epic"
+			if p.epic != "" {
+				what = p.epic
+			}
+			v.Why = append(v.Why, "used last for "+what)
+		}
+	}
 	repo := strings.ToLower(v.Repo)
 	switch {
 	case repo != "" && w.repos[repo]:
