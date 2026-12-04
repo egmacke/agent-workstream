@@ -1126,8 +1126,8 @@ function openNewSession(opts = {}) {
       <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}" required>
       ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}
       <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>
-      <label for="ns-mode">Permission mode</label><select id="ns-mode"><option value="default">default (ask for approvals)</option><option value="acceptEdits">acceptEdits</option><option value="plan">plan</option></select>
-      <p class="full faint">Runs with your Claude settings and permission rules via the Agent SDK. Tool approvals and questions appear here for an explicit decision. The directory must be inside the environment's approved roots.</p>
+      <label for="ns-mode">Permission mode</label><select id="ns-mode"><option value="auto" selected>auto (approve routine actions, ask about risky ones)</option><option value="default">default (ask for approvals)</option><option value="acceptEdits">acceptEdits</option><option value="plan">plan</option></select>
+      <p class="full faint">Runs with your Claude settings and permission rules via the Agent SDK. Approvals Claude still needs (all of them outside auto mode) and questions appear here for an explicit decision. The directory must be inside the environment's approved roots.</p>
       <div class="full"><button class="btn primary" type="submit">${opts.resume ? 'Resume' : 'Start'}</button></div></form>`);
   $('#ns-form').onsubmit = async (e) => {
     e.preventDefault();

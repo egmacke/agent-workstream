@@ -1254,7 +1254,7 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 		return core.Session{}, fmt.Errorf("%w: launching on %s environments is not supported", ErrUnsupported, env.Kind)
 	}
 	switch o.PermissionMode {
-	case "", "default", "acceptEdits", "plan":
+	case "", "default", "acceptEdits", "plan", "auto":
 	default:
 		return core.Session{}, fmt.Errorf("%w: permission mode %q cannot be set from the browser", ErrNotAllowed, o.PermissionMode)
 	}

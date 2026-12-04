@@ -446,7 +446,7 @@ func (n *node) handleBridge(r nodeReq) {
 			return
 		}
 		switch pm, _ := cmd["permissionMode"].(string); pm {
-		case "", "default", "acceptEdits", "plan":
+		case "", "default", "acceptEdits", "plan", "auto":
 		default:
 			failStart(fmt.Errorf("permission mode %q is not allowed", pm))
 			return
