@@ -86,6 +86,16 @@ function busy(st) {
   return !!st.agents?.length && (st.items.length === 0 || st.items.every((r) => r.agent));
 }
 
+// One click back into any live or recently ended session.
+function sessionStrip(list) {
+  if (!list.length) return '';
+  const word = (a) => !a.live ? `ended ${C.ago(a.at)}` : a.status === 'running' ? 'working' : a.status === 'waiting_input' || a.status === 'waiting_approval' ? 'waits for you' : 'idle';
+  const cls = (a) => !a.live ? 'ended' : a.status === 'running' ? 'working' : a.status === 'waiting_input' || a.status === 'waiting_approval' ? 'waiting' : 'idle';
+  return `<div class="fx-sessions" role="group" aria-label="Your sessions"><span class="fx-sessions-h">Your sessions</span>
+    ${list.map((a) => `<button type="button" class="fx-sess ${cls(a)}" data-fsess="${esc(a.session_id)}" title="Open ${esc(a.name || a.session_id)}${a.item_title ? ' — ' + esc(a.item_title) : ''}">
+      <span class="fx-agent-dot" aria-hidden="true"></span><span class="fx-sess-n">${esc(a.ref || a.name || 'session')}</span><span class="fx-sess-s">${esc(word(a))}</span></button>`).join('')}</div>`;
+}
+
 function agentBadge(st) {
   if (!st.agents?.length) return '';
   const waiting = st.agents.some((a) => a.status !== 'running');
@@ -137,6 +147,7 @@ function render() {
         ${ep.id !== 'none' ? `<button type="button" class="btn" data-map="${esc(ep.id)}">Map</button>${C.safeURL(ep.url) ? `<a class="btn" href="${esc(ep.url)}" target="_blank" rel="noopener">Shortcut ↗</a>` : ''}` : ''}
         <button type="button" class="btn" data-epic="">All epics</button></div>` : ''}
       <div class="fx-stats" role="group" aria-label="Summary">${stats.join('')}</div>
+      ${sessionStrip(d.sessions || [])}
       <h2 class="fx-h">${ep ? 'Focus in this epic' : 'Your focus, in order'}</h2>
       <p class="fx-sub faint">${X.filter ? 'Filtered. Select the card again to see the full order.' : ep ? 'Same order as the full list, limited to this epic. Capacity counts all your work.' : 'Finish what is in flight, then clear blockers, then start new work. Mark a step done and the next one moves up.'}</p>
       ${rows.length ? `<ol class="fx-steps">${rows.join('')}</ol>` : `<p class="empty">Nothing here needs you.${X.epic || X.filter ? ' <button type="button" class="linkish" data-epic="">Back to everything</button>' : ''}</p>`}

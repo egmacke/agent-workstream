@@ -37,9 +37,13 @@ type FocusRef struct {
 
 // FocusAgent is a live agent session working on a step's items.
 type FocusAgent struct {
-	SessionID string `json:"session_id"`
-	Name      string `json:"name,omitempty"`
-	Status    string `json:"status"` // running | waiting_input | waiting_approval
+	SessionID string    `json:"session_id"`
+	Name      string    `json:"name,omitempty"`
+	Status    string    `json:"status"` // running | waiting_input | waiting_approval | idle | ...
+	Live      bool      `json:"live"`
+	Ref       string    `json:"ref,omitempty"` // first linked item
+	ItemTitle string    `json:"item_title,omitempty"`
+	At        time.Time `json:"at"`
 }
 
 type FocusStep struct {
@@ -107,6 +111,7 @@ type Focus struct {
 	Summary     FocusSummary `json:"summary"`
 	Epics       []FocusEpic  `json:"epics"`
 	Steps       []FocusStep  `json:"steps"`
+	Sessions    []FocusAgent `json:"sessions"` // live and recent sessions, to jump back into
 }
 
 // FocusLimits returns the saved stories-in-flight limit and agent slots.
@@ -971,6 +976,7 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		}
 	}
 	markActive(d, steps, f.Epics)
+	f.Sessions = focusSessions(d)
 	if stkInstalled() {
 		for i := range steps {
 			if h := stkHint(steps[i].Code); h != "" && steps[i].Prompt != "" {
@@ -1089,4 +1095,53 @@ func markActive(d *dataset, steps []FocusStep, epics []FocusEpic) {
 	for i := range epics {
 		epics[i].Agents = len(epicAgents[epics[i].ID])
 	}
+}
+
+// focusSessions lists sessions worth jumping back into: every live one,
+// then up to 4 that ended in the last day. Subagents are left out.
+func focusSessions(d *dataset) []FocusAgent {
+	var live, recent []FocusAgent
+	for _, s := range d.sessions {
+		if s.ParentID != "" || s.Kind == "history" || s.Kind == "subagent" {
+			continue
+		}
+		at := s.LastActivity
+		if at.IsZero() {
+			at = s.ObservedAt
+		}
+		ag := FocusAgent{SessionID: s.ID, Name: s.Name, Status: s.Status, Live: s.Live, At: at}
+		if linked, _ := d.sessionLinks(s); len(linked) > 0 {
+			ag.Ref, ag.ItemTitle = linked[0].Ref, linked[0].Title
+		}
+		switch {
+		case s.Live:
+			live = append(live, ag)
+		case d.now.Sub(at) < 24*time.Hour:
+			recent = append(recent, ag)
+		}
+	}
+	rank := map[string]int{core.SWaitingApproval: 0, core.SWaitingInput: 0, core.SRunning: 1}
+	sort.SliceStable(live, func(i, j int) bool {
+		ri, ok := rank[live[i].Status]
+		if !ok {
+			ri = 2
+		}
+		rj, ok := rank[live[j].Status]
+		if !ok {
+			rj = 2
+		}
+		if ri != rj {
+			return ri < rj
+		}
+		return live[i].At.After(live[j].At)
+	})
+	sort.SliceStable(recent, func(i, j int) bool { return recent[i].At.After(recent[j].At) })
+	if len(recent) > 4 {
+		recent = recent[:4]
+	}
+	out := append(live, recent...)
+	if out == nil {
+		out = []FocusAgent{}
+	}
+	return out
 }

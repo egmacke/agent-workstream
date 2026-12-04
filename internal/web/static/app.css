@@ -31,20 +31,20 @@ a:hover { text-decoration: underline; }
 .top { position: sticky; top: 0; z-index: 20; display: flex; gap: 15.5px; align-items: center; padding: 10px 17.5px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { color: var(--accent); font-size: 17.5px; }
 .switcher { display: flex; gap: 10.5px; align-items: center; min-width: 0; }
-.ws-tabs { display: flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r); padding: 2px; overflow-x: auto; max-width: 52vw; }
+.ws-tabs { display: flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r); padding: 2px; overflow-x: auto; max-width: 34vw; }
 .ws-tabs button { border: 0; background: transparent; padding: 4px 12.5px; border-radius: 4px; cursor: pointer; white-space: nowrap; color: var(--muted); }
 .ws-tabs button[aria-selected="true"] { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); font-weight: 600; }
 .ws-tabs kbd { font-family: var(--mono); font-size: 11px; color: var(--faint); margin-left: 5px; }
 select, input[type=text], input[type=search], input[type=password], input[type=date], textarea {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 5px 10px; }
 textarea { width: 100%; min-height: 70px; resize: vertical; }
-.search { position: relative; flex: 1; max-width: 420px; }
+.search { position: relative; flex: 1; min-width: 170px; max-width: 420px; }
 .search input { width: 100%; }
 .search-results { position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 8px 24px rgb(0 0 0 / .18); max-height: 60vh; overflow: auto; }
 .search-results [role=option] { display: flex; gap: 10.5px; padding: 7.5px 12.5px; cursor: pointer; align-items: baseline; }
 .search-results [aria-selected=true], .search-results [role=option]:hover { background: var(--panel-2); }
 .top-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; }
-.sync-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+.sync-chips { display: flex; gap: 5px; flex-wrap: nowrap; }
 .chip { display: inline-flex; gap: 5px; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 1px 10px; font-size: 12px; background: var(--panel); cursor: pointer; white-space: nowrap; }
 button.icon { border: 1px solid var(--line); background: var(--panel); width: 31px; height: 31px; border-radius: var(--r); cursor: pointer; }
 button.small, button.btn { border: 1px solid var(--line); background: var(--panel); border-radius: var(--r); padding: 2px 10px; cursor: pointer; font-size: 13px; }
@@ -429,3 +429,13 @@ body.drawer-wide.drawer-open main { margin-right: min(1375px, 100vw); }
 .agents-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-where { grid-column: 2; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-note { font-size: 12px; margin: 6px 4px; }
+.fx-sessions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 4px; }
+.fx-sessions-h { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-right: 4px; }
+.fx-sess { display: inline-flex; align-items: center; gap: 7px; max-width: 320px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
+.fx-sess:hover { border-color: var(--accent); }
+.fx-sess-n { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-sess-s { color: var(--muted); white-space: nowrap; }
+.fx-sess.working { border-color: var(--ok); } .fx-sess.working .fx-agent-dot { color: var(--ok); }
+.fx-sess.waiting { border-color: var(--warn); background: var(--warn-bg); } .fx-sess.waiting .fx-agent-dot, .fx-sess.waiting .fx-sess-s { color: var(--warn); }
+.fx-sess.idle .fx-agent-dot { color: var(--idle); animation: none; }
+.fx-sess.ended { border-style: dashed; } .fx-sess.ended .fx-agent-dot { color: var(--faint); animation: none; }

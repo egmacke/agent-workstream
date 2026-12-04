@@ -217,7 +217,7 @@ function renderSync(rows) {
     const cls = err ? 'bad' : en.some((r) => r.stale) ? 'warn' : 'ok';
     const label = running ? 'syncing' : err ? 'error' : en.some((r) => r.stale) ? 'stale' : 'ok';
     const title = en.map((r) => `${wsName(r.workspace)}: ${r.error ? 'error: ' + r.error : 'ok'} · last success ${r.last_success ? new Date(r.last_success).toLocaleString() : 'never'}`).join('\n');
-    return `<button class="chip" data-sync="${esc(src)}" title="${esc(title)}\nClick to refresh ${esc(src)}"><span class="st ${cls}">${esc(src)}</span><span class="mono faint">${esc(label === 'ok' ? ago(last) : label)}</span></button>`;
+    return `<button class="chip" data-sync="${esc(src)}" title="${esc(src)}: ${esc(label === 'ok' ? 'synced ' + ago(last) : label)}\n${esc(title)}\nClick to refresh ${esc(src)}"><span class="st ${cls}">${esc(src)}<span class="sr"> ${esc(label === 'ok' ? 'synced ' + ago(last) : label)}</span></span></button>`;
   }).join('');
 }
 
