@@ -361,3 +361,37 @@ div.fx-stat { cursor: default; }
 .ck-rest { display: grid; gap: 4px; }
 .ck-rest > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 2px 8px; }
 .ck-rest[open] > summary { margin-bottom: 4px; }
+
+/* agent console */
+body.drawer-wide .drawer { width: min(1100px, 100vw); }
+body.drawer-wide.drawer-open main { margin-right: min(1100px, 100vw); }
+@media (max-width: 1700px) { body.drawer-wide.drawer-open main { margin-right: 0; } }
+.drawer-body.sd { display: flex; flex-direction: column; padding-bottom: 12px; }
+.drawer-body.sd > * { flex: none; }
+.drawer-body.sd > .console { flex: 1 1 auto; }
+.console {
+  flex: 1 1 auto; min-height: 220px; overflow: auto; border-radius: var(--r); padding: 8px 10px;
+  background: #0b0d10; color: #d7dbe0; font-family: var(--mono); font-size: 12.5px; line-height: 1.5;
+}
+.console .t { display: grid; grid-template-columns: 1.4em minmax(0, 1fr); padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.console .t .k { color: #6f7682; user-select: none; }
+.console .t.user { color: #8fb6ff; }
+.console .t.user .k { color: #8fb6ff; }
+.console .t.tool, .console .t.subagent { color: #8a919c; }
+.console .t.request { color: #f0b54a; background: none; border: 0; border-radius: 0; padding: 2px 0; margin: 0; }
+.console .t.request .k { color: #f0b54a; }
+.console .t.result { color: #7fcf8f; }
+.console .t.error { color: #ff7b72; }
+.console .t.error .k { color: #ff7b72; }
+.console .t.faint { color: #6f7682; display: block; }
+.console .t + .t.user { margin-top: 8px; }
+.con-live { color: #8a919c; padding-top: 4px; }
+.con-cursor { display: inline-block; width: .6em; height: 1.1em; vertical-align: text-bottom; background: #8fb6ff; animation: con-blink 1s steps(1) infinite; }
+@keyframes con-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .con-cursor { animation: none; } }
+.con-pending { margin-top: 6px; }
+.con-input { display: flex; gap: 6px; align-items: flex-end; margin-top: 8px; padding: 6px 8px; border-radius: var(--r); background: #0b0d10; border: 1px solid #272c35; }
+.con-input:focus-within { border-color: var(--accent); }
+.con-ps { color: #8fb6ff; font-family: var(--mono); line-height: 26px; }
+.con-input textarea { flex: 1; min-height: 26px; resize: none; border: 0; outline: none; background: transparent; color: #e6e8ec; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; padding: 2px 0; }
+.con-hint { font-size: 11px; margin-top: 4px; }

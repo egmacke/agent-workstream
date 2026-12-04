@@ -246,6 +246,7 @@ Control uses the official **Claude Agent SDK** through a small Node child proces
 
 - **New sessions:** press `n`, or use *Start Claude session for this ticket* in a ticket detail. The working directory must be inside the environment's approved roots. Symlinks are resolved before the check.
 - **Permission modes:** `auto` (the default for new sessions), `default`, `acceptEdits` and `plan`. In `auto` mode Claude Code's classifier approves routine actions and still asks you about risky ones. `bypassPermissions` and `dontAsk` cannot be set from the browser.
+- **Console:** a session's panel is a terminal-style console: the conversation fills the panel, requests that need you sit above the input, and the input is pinned to the bottom. Press Enter to send, Shift+Enter for a new line, ↑ and ↓ to recall earlier messages, and Ctrl+C (with no text selected) to interrupt. ⤢ widens the panel. Status, repository and branch show in one line at the top; everything else is under **Details**.
 - **Your Claude settings stay in effect:** the user, project and local settings and their permission rules still apply, because `settingSources` is set.
 - **Approvals:** every tool approval or `AskUserQuestion` arrives as a pending request that needs an explicit decision. Allow and deny apply to that single request.
   - Each decision is matched to its session and request id.
