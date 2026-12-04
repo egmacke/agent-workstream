@@ -237,7 +237,7 @@ To enrol **another host for observation only**, forward the dashboard port to it
 Control uses the official **Claude Agent SDK** through a small Node child process (`bridge/bridge.mjs`). The process starts on demand and exits after 2 idle minutes. It is not part of the server's resource budget.
 
 - **New sessions:** press `n`, or use *Start Claude session for this ticket* in a ticket detail. The working directory must be inside the environment's approved roots. Symlinks are resolved before the check.
-- **Permission modes:** `default`, `acceptEdits` and `plan` only. Bypass cannot be set from the browser.
+- **Permission modes:** `auto` (the default for new sessions), `default`, `acceptEdits` and `plan`. In `auto` mode Claude Code's classifier approves routine actions and still asks you about risky ones. `bypassPermissions` and `dontAsk` cannot be set from the browser.
 - **Your Claude settings stay in effect:** the user, project and local settings and their permission rules still apply, because `settingSources` is set.
 - **Approvals:** every tool approval or `AskUserQuestion` arrives as a pending request that needs an explicit decision. Allow and deny apply to that single request.
   - Each decision is matched to its session and request id.

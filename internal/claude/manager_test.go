@@ -83,6 +83,9 @@ func TestQuestionAnswerFlow(t *testing.T) {
 	if _, err := m.Start(StartOpts{Env: "demo", Cwd: "/demo/x", Prompt: "x", PermissionMode: "bypassPermissions"}); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("bypass mode must be refused: %v", err)
 	}
+	if _, err := m.Start(StartOpts{Env: "demo", Cwd: "/demo/x", Prompt: "x", PermissionMode: "dontAsk"}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("dontAsk mode must be refused: %v", err)
+	}
 }
 
 func TestHookRequestsAreObserveOnly(t *testing.T) {
