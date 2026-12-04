@@ -133,6 +133,15 @@ When [stk](https://github.com/egmacke/stk) is installed, the prompts that Focus 
 
 New sessions start in Claude Code's `auto` permission mode by default: routine actions are approved by its classifier, and risky ones still come to you.
 
+### On a phone
+
+The dashboard works on a phone or small tablet (see [Network access](#network-access) for reaching it from another device). Below 900px wide:
+
+- The top bar becomes three rows. Only search and the **Agents** button stay on screen while you scroll; scroll to the top for workspaces, workstream, sources and settings.
+- The epic list folds into **Epics and priority**, above the steps. Open it to choose an epic or reorder with ↑, ↓ and **Make primary** (dragging needs a mouse).
+- Ticket and session panels and dialogs fill the screen. The session console's input stays above the on-screen keyboard.
+- An epic's map is drawn wider than the screen: swipe sideways to pan it.
+
 ### Ticket and session detail
 
 Click a story chip in a Focus step, or a search result, to open the **ticket detail** panel. Click a session (in **Your sessions**, the **Agents** menu or a step) to open the **session** panel. Focus stays where you left it.

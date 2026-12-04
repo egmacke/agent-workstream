@@ -1472,7 +1472,28 @@ boot().then(() => {
 // The drawer and sticky columns sit below the top bar, whose height follows the font size.
 {
   const bar = $('.top');
-  const setTop = () => document.documentElement.style.setProperty('--top-h', bar.offsetHeight + 'px');
+  // On phones the bar wraps to three rows and only the last one (search and
+  // agents) stays stuck: --top-stick is how far the rows above it scroll away.
+  const setTop = () => {
+    const root = document.documentElement.style;
+    root.setProperty('--top-h', bar.offsetHeight + 'px');
+    root.setProperty('--top-stick', -Math.max(0, $('.search').offsetTop - 6) + 'px');
+  };
   new ResizeObserver(setTop).observe(bar);
   setTop();
+}
+
+// Phones: keep the full-screen drawer and dialogs inside the area the
+// on-screen keyboard leaves visible, so the console input stays in view.
+if (window.visualViewport) {
+  const vv = window.visualViewport, root = document.documentElement.style;
+  const fit = () => {
+    // Pinch zoom also shrinks the visual viewport; leave the layout alone then.
+    if (Math.abs(vv.scale - 1) > 0.01) { root.removeProperty('--vv-h'); root.removeProperty('--vv-top'); return; }
+    root.setProperty('--vv-h', vv.height + 'px');
+    root.setProperty('--vv-top', vv.offsetTop + 'px');
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  fit();
 }

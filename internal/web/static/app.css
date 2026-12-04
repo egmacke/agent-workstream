@@ -450,3 +450,155 @@ body.drawer-wide.drawer-open main { margin-right: min(1375px, 100vw); }
 .fx-mv:hover, .fx-mv:focus-visible { background: var(--panel-2); }
 .fx-mv-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-mv-w { grid-column: 2; font-size: 12.5px; }
+
+/* ---------------------------------------------------------------- phones and touch
+   Three parts: defaults that change nothing on a desktop, touch sizing
+   (pointer: coarse), and the narrow layouts. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.drawer-body, .modal-body, .agents-pop, .console, .search-results { overscroll-behavior: contain; }
+.fx-nav-top, .fx-nav-body { display: contents; }
+.fx-nav-tog { display: none; }
+
+/* Touch: targets big enough for a thumb, nothing that needs hover. */
+@media (pointer: coarse) {
+  /* iOS zooms the page when a focused field has text smaller than 16px. */
+  select, input[type=text], input[type=search], input[type=password], input[type=date], textarea, .con-input textarea { font-size: 16px; }
+  select, input[type=text], input[type=search], input[type=password], input[type=date] { min-height: 40px; }
+  input[type=checkbox], input[type=radio] { width: 20px; height: 20px; flex: none; }
+  button.icon { width: 42px; height: 42px; }
+  button.small, button.btn, a.btn { min-height: 38px; padding: 4px 12px; }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; }
+  button.btn.tiny { min-width: 44px; min-height: 40px; font-size: 14px; }
+  .fx-acts .btn { min-height: 44px; }
+  .ws-tabs button, .agents-btn, .fx-sess, .fx-filters button { min-height: 40px; }
+  .chip, .fx-agent { min-height: 32px; }
+  .tabs button, .agents-row, .fx-mv, .fitem, .fx-all, .fx-nav-tog { min-height: 44px; }
+  .fx-upd .linkish, .fx-more, .empty .linkish { padding: 8px 0; }
+  .sd-more > summary, .ck-rest > summary, .setup details.oauth summary { padding-top: 8px; padding-bottom: 8px; }
+  .fx-move { padding-top: 2px; gap: 8px; }
+  /* Dragging needs a mouse; the arrow buttons do the same job. */
+  .fx-grip, .fx-dragword { display: none; }
+  .fx-handle { cursor: default; padding-top: 14px; }
+}
+
+/* Tablets and phones. The epic list stacks above the steps here: fold it
+   away so the steps come first. */
+@media (max-width: 900px) {
+  .fx { gap: 14px; }
+  .fx-nav-top { display: flex; gap: 8px; }
+  .fx-all { flex: 1 1 0; min-width: 0; align-items: center; gap: 8px; }
+  .fx-all, .fx-nav-tog { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+  .fx-nav-tog { display: inline-flex; flex: none; align-items: center; gap: 7px; border: 0; border-radius: 8px; padding: 10px 12.5px; cursor: pointer; font-weight: 600; }
+  .fx-nav-tog[aria-expanded="true"] { background: var(--info-bg); }
+  .fx-nav-tog[aria-expanded="true"] .fx-caret { transform: rotate(180deg); }
+  .fx-caret { color: var(--muted); }
+  .fx-nav-body { display: flex; flex-direction: column; gap: 2px; }
+  .fx-nav:not(.open) .fx-nav-body { display: none; }
+  .fx-nav-h { padding-top: 12px; }
+  .fx-main { max-width: none; }
+
+  /* Top bar: one row does not fit below about 860px. Three rows instead:
+     workspaces and tools, workstream and sources, search and agents. Only
+     the last row stays stuck while scrolling (--top-stick, set in app.js). */
+  .top { flex-wrap: wrap; gap: 4px 8px; padding: 6px 12px; top: var(--top-stick, 0px); }
+  .top::before, .top::after { content: ""; flex: 0 0 100%; height: 0; }
+  .brand { display: none; }
+  .switcher, .top-actions { display: contents; }
+  .ws-tabs { order: 1; flex: 1 1 0; min-width: 0; max-width: none; scrollbar-width: none; }
+  .ws-tabs kbd { display: none; }
+  #btn-refresh, #btn-theme, #btn-settings { order: 1; flex: none; }
+  .top::before { order: 2; }
+  #stream-select { order: 3; flex: 1 1 0; min-width: 0; }
+  .sync-chips { order: 3; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .sync-chips .chip { padding: 0; border: 0; background: none; flex: none; }
+  .sync-chips .st { padding: 5px 9px; }
+  .top::after { order: 4; }
+  .search { order: 5; flex: 1 1 0; min-width: 0; max-width: none; position: static; }
+  .agents-menu { order: 5; flex: none; position: static; }
+  .search-results { left: 12px; right: 12px; top: 100%; max-height: 60vh; }
+  .search-results [role=option] { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 0 8px; padding: 9px 12px; }
+  .search-results [role=option] > .faint { grid-column: 3; font-size: 12px; }
+  .agents-pop { left: 12px; right: 12px; top: 100%; width: auto; max-height: 60vh; max-height: calc(100dvh - var(--top-h, 150px) - 12px); }
+  .agents-row { grid-template-columns: minmax(0, 1fr); }
+  .agents-row .st { justify-self: start; }
+  .agents-where { grid-column: 1; }
+
+  /* Drawer: the whole screen, sized to what the on-screen keyboard leaves. */
+  body.drawer-open { overflow: hidden; }
+  .drawer, body.drawer-wide .drawer { top: var(--vv-top, 0px); bottom: 0; height: var(--vv-h, auto); width: 100vw; z-index: 30; border-left: 0; box-shadow: none; }
+  #drawer-wide { display: none; }
+}
+@media (max-width: 1000px) { .flow-side { position: static; max-height: none; } }
+
+@media (max-width: 700px) {
+  .banner { margin: 8px 12px 0; font-size: 13px; }
+  main { padding: 0 12px 40px; gap: 10px; }
+  .focus-view { padding: 10px 0 20px; }
+  .flow-view { padding: 10px 0; }
+  /* The map is drawn larger than the screen so its bodies can be tapped; swipe sideways to pan. */
+  .flow-main { padding: 12px; overflow-x: auto; overscroll-behavior-x: contain; }
+  .flow-main > :not(.const-canvas) { position: sticky; left: 12px; }
+  .const-canvas { width: 820px; }
+  .const-head .spacer { display: none; }
+  .flow-empty { padding: 30px 10px; }
+  .toast { max-width: calc(100vw - 24px); width: max-content; }
+
+  /* Focus */
+  .fx-all .fx-n { display: none; }
+  .fx-stats { gap: 8px; }
+  .fx-stat { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; align-items: center; padding: 9px 12px; min-height: 58px; }
+  .fx-stat-l { grid-area: 1 / 1; font-size: 11px; }
+  .fx-stat-v { grid-area: 1 / 2 / span 2; font-size: 22px; line-height: 1.1; text-align: right; }
+  .fx-stat-h { grid-area: 2 / 1; font-size: 12px; line-height: 1.3; }
+  .fx-stat-t { display: block; font-size: 12px; }
+  .fx-sessions, .fx-filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -12px; margin-right: -12px; padding: 3px 12px; }
+  .fx-sessions > *, .fx-filters > * { flex: none; }
+  .fx-sessions { margin-top: 10px; }
+  .fx-sess { max-width: 72vw; }
+  .fx-h { margin-top: 20px; }
+  .fx-hrow { gap: 0 12px; }
+  .fx-sub { display: none; }
+  .fx-filters { margin-bottom: 12px; }
+  .fx-scope { gap: 6px 8px; align-items: center; margin-bottom: 12px; }
+  .fx-scope h2 { font-size: 19px; flex-basis: 100%; }
+  .fx-scope > .faint { flex-basis: 100%; }
+  .fx-sp { display: none; }
+  .fx-step { gap: 0 10px; }
+  .fx-card { padding: 14px; border-radius: 12px; margin-bottom: 18px; }
+  .fx-card h3 { font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+  .fx-acts { gap: 8px; }
+  .fx-acts .btn { flex: 1 1 auto; text-align: center; }
+  .fx-row { grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 18px; }
+  .fx-row > .btn { justify-self: start; }
+  .fx-title { overflow-wrap: anywhere; }
+  .fx-gate { padding-bottom: 18px; }
+  .fx-limit { flex-wrap: wrap; }
+  .fx-more { margin-left: 40px; }
+  .fx-mv-t { white-space: normal; }
+
+  /* Drawer */
+  .drawer-head { padding: 8px 12px; }
+  .drawer-head h2 { font-size: 15px; overflow-wrap: anywhere; }
+  .drawer-body { padding: 12px 12px 30px; }
+  .drawer-body.sd { padding-bottom: 0; }
+  .kv { grid-template-columns: 92px minmax(0, 1fr); }
+  .sd-where { flex-basis: 100%; }
+  .console { min-height: 140px; font-size: 13px; padding: 8px 10px; }
+  .con-input { position: sticky; bottom: 0; z-index: 1; }
+  .con-hint { display: none; }
+  .actions .act-row textarea, .actions .act-row input[type=text] { min-width: 0; flex-basis: 100%; }
+
+  /* Dialogs: the whole screen, body scrolls. */
+  .modal { padding: 0; }
+  .modal-card { width: 100%; height: var(--vv-h, 100%); margin-top: var(--vv-top, 0px); max-height: none; border: 0; border-radius: 0; }
+  .modal-body { flex: 1; padding: 12px 14px 30px; }
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .tabs button { flex: none; white-space: nowrap; }
+  .form { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px 10px; }
+  fieldset { padding: 8px 10px; }
+  .ck-list li { flex-wrap: wrap; }
+  .ck-main { white-space: normal; flex-wrap: wrap; }
+  .ck-meta { justify-content: flex-start; }
+  .we-acts input { width: 100%; }
+  .login-box { padding: 1.25rem; }
+}

@@ -8,7 +8,7 @@
 // through CSSOM after render.
 
 let C; // helpers from app.js
-const X = { data: null, epic: '', filter: '', all: false, drag: '', unassigned: false };
+const X = { data: null, epic: '', filter: '', all: false, drag: '', unassigned: false, nav: false };
 const SHOW = 8;
 const KIND = {
   need: { tag: 'Needs you', cls: 'need' },
@@ -173,12 +173,15 @@ function render() {
   });
 
   el.innerHTML = `<div class="fx">
-    <nav class="fx-nav" aria-label="Epics">
-      <button type="button" class="fx-all" data-epic="" aria-pressed="${!X.epic}"><span>All epics</span><span class="fx-n">${d.steps.length} steps</span></button>
-      <div class="fx-nav-h"><span>Your priority</span><span class="faint">drag or use ↑ ↓</span></div>
+    <nav class="fx-nav${X.nav ? ' open' : ''}" aria-label="Epics">
+      <div class="fx-nav-top"><button type="button" class="fx-all" data-epic="" aria-pressed="${!X.epic}"><span>All epics</span><span class="fx-n">${d.steps.length} steps</span></button>
+        <button type="button" class="fx-nav-tog" data-fnav aria-expanded="${X.nav}" aria-controls="fx-nav-body">Epics and priority <span class="fx-n">${d.epics.length}</span><span class="fx-caret" aria-hidden="true">▾</span></button></div>
+      <div class="fx-nav-body" id="fx-nav-body">
+      <div class="fx-nav-h"><span>Your priority</span><span class="faint"><span class="fx-dragword">drag or </span>use ↑ ↓</span></div>
       <ol class="fx-epics" aria-label="Epic priority">${d.epics.map(epicRow).join('')}</ol>
       <p class="fx-note faint">Blockers and new work follow this order. Fixing work already in flight always comes first.</p>
       <label class="fx-un"><input type="checkbox" data-unassigned ${X.unassigned ? 'checked' : ''}> Include unassigned stories in these epics</label>
+      </div>
     </nav>
     <section class="fx-main" aria-label="Focus">
       ${ep ? `<div class="fx-scope"><h2>${esc(ep.title)}</h2><span class="faint">${esc(ep.ref)} · ${ep.open} open · ${ep.counts.done} done</span><span class="fx-sp"></span>
@@ -300,7 +303,7 @@ function stepRow(st, n, now, below, last) {
 async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
-  const b = t.closest('[data-epic],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
+  const b = t.closest('[data-epic],[data-fnav],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
   if (!b) return;
   const ds = b.dataset;
   if ('unassigned' in ds) {
@@ -310,7 +313,9 @@ async function onClick(e) {
     $('[data-unassigned]')?.focus();
     return;
   }
-  if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.all = false; render(); $(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`)?.focus(); return; }
+  // Small screens fold the epic list away (CSS); it closes again once an epic is chosen.
+  if ('fnav' in ds) { X.nav = !X.nav; render(); $('#focus-view [data-fnav]')?.focus(); return; }
+  if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.all = false; X.nav = false; render(); ($$(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`).find((x) => x.offsetParent) || $('#focus-view .fx-scope [data-epic]'))?.focus(); return; }
   if ('ffilter' in ds) { X.filter = X.filter === ds.ffilter ? '' : ds.ffilter; render(); $(`#focus-view .fx-filters [data-ffilter="${ds.ffilter}"]`)?.focus(); return; }
   if ('fmore' in ds) { X.all = !X.all; render(); return; }
   if (ds.fitem) { C.openItem(ds.fitem); return; }

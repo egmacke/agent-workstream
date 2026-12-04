@@ -234,8 +234,12 @@ function renderConst() {
   hits.push({ id: root.id, x: h, y: h, r: 38, label: `${KIND_LABEL[root.kind]} ${root.ref}: ${root.title}` });
   const nBlocked = c.nodes.filter((n) => n.status === 'blocked').length;
   const el = $('#const-view');
+  // Narrow screens draw the map wider than the panel and pan it sideways:
+  // start centred on the root, then keep the position across re-renders.
+  const was = $('.flow-main', el);
+  const pan = was && was.dataset.root === root.id ? was.scrollLeft : null;
   el.innerHTML = `<div class="flow-wrap">
-    <section class="flow-main" aria-label="${esc(root.title)} constellation">
+    <section class="flow-main" data-root="${esc(root.id)}" aria-label="${esc(root.title)} constellation">
       <div class="const-head">
         <button type="button" class="small" data-back>← Overview</button>
         <h2 tabindex="-1">${esc(root.title)}</h2><span class="mono faint">${esc(root.ref)}</span>
@@ -256,6 +260,8 @@ function renderConst() {
     b.style.top = ((x.y - pad) / L.size * 100) + '%';
     b.style.width = b.style.height = (pad * 2 / L.size * 100) + '%';
   });
+  const fm = $('.flow-main', el);
+  fm.scrollLeft = pan ?? (fm.scrollWidth - fm.clientWidth) / 2;
 }
 
 function constSide(c, byId) {
