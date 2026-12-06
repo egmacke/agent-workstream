@@ -5,15 +5,17 @@
 #   ./scripts/install.sh --no-start install files only
 #   ./scripts/install.sh --no-boot  start at login instead of at boot (no linger)
 #   ./scripts/install.sh --no-lan   serve the UI on loopback only (default: also to the network, HTTPS + sign-in)
+#   ./scripts/install.sh --no-dist  skip the builds for other platforms (copied to SSH hosts that need them)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-DEMO=0; START=1; BOOT=1; LAN=1
+DEMO=0; START=1; BOOT=1; LAN=1; DIST=1
 for a in "$@"; do
   case "$a" in
     --demo) DEMO=1 ;;
     --no-start) START=0 ;;
     --no-boot) BOOT=0 ;;
     --no-lan) LAN=0 ;;
+    --no-dist) DIST=0 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -29,6 +31,23 @@ command -v go >/dev/null || { echo "Go 1.23+ is required to build (https://go.de
 VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_DIR/agent-tracker.new" ./cmd/agent-tracker
 mv "$BIN_DIR/agent-tracker.new" "$BIN_DIR/agent-tracker"
+
+if [ "$DIST" = 1 ]; then
+  # The dashboard installs and updates agent-tracker on SSH hosts by itself;
+  # these builds serve hosts whose OS or architecture differs from this one.
+  echo "==> Building for other platforms (SSH hosts)"
+  mkdir -p "$DATA_DIR/dist"
+  SELF="$(go env GOOS)/$(go env GOARCH)"
+  for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+    [ "$t" = "$SELF" ] && continue
+    out="$DATA_DIR/dist/agent-tracker-${t%/*}-${t#*/}"
+    if GOOS="${t%/*}" GOARCH="${t#*/}" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$out.new" ./cmd/agent-tracker; then
+      mv "$out.new" "$out"
+    else
+      echo "    $t: build failed (hosts on $t need agent-tracker remote setup --binary)"
+    fi
+  done
+fi
 
 NODE="$(command -v node || true)"
 [ -z "$NODE" ] && [ -x "$HOME/.volta/bin/node" ] && NODE="$HOME/.volta/bin/node"

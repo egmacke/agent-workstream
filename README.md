@@ -315,28 +315,39 @@ An SSH environment lets the dashboard discover, start and control Claude session
   - **The connection drops** (network outage, laptop suspend, dashboard restart): sessions keep running on the host, and their prompts stay pending. SSH keepalives notice a dead link within about 30 s. The dashboard reconnects by itself, backing off from 1 s to 30 s with jitter (*Test connection* retries at once). It then replays the events it missed (numbered, up to 20,000 events or 32 MiB are kept) and re-attaches to its sessions. Meanwhile they show *reconnecting* and cannot be controlled.
   - **The host restarts** (or the node is killed): the dashboard sees a new node instance and marks the sessions it ran as *interrupted: the host restarted*, with their pending requests closed. You can resume them. With *Resume sessions that were working when the host restarted* turned on for the environment, sessions that were working are resumed automatically with a note asking Claude to check the state of its work and continue. This happens at most 3 times per session per day.
   - **Limits.** With no dashboard attached, the node exits after 10 minutes if no sessions run. After 24 hours it stops its sessions and exits, so agents do not run unwatched indefinitely (`--idle-exit`, `--detached-limit`).
-  - **Isolation.** The node listens on a unix socket in `$XDG_RUNTIME_DIR/agent-tracker/` (or a private `0700` directory under the temp dir), and checks that the connecting process belongs to the same user. Nothing new listens on the network.
+  - **Isolation.** The node listens on a unix socket in `~/.local/state/agent-tracker/run/` (`$XDG_STATE_HOME`; a private `0700` directory under the temp dir when that path is too long for a socket), and checks that the connecting process belongs to the same user. Nothing new listens on the network.
   - **Survival requirements.** The node must outlive the SSH login. That is the default unless the host's logind sets `KillUserProcesses=yes`. In that case run `loginctl enable-linger` for the user on the host.
+  - **Updates.** A node whose binary was replaced keeps running its sessions. Once none run, it exits and the dashboard reconnects to the new binary within seconds. Meanwhile new sessions are refused with a message to try again.
   - Turn off *Keep sessions running when the connection drops* (`agent-tracker node --no-persist`) to tie sessions to the connection as before: they stop when it drops.
 - **Hooks without a tunnel.** Set a hook relay port and the node listens on the host's `127.0.0.1:<port>`. *Install hooks on host* then adds hooks to the host's Claude settings, and the node relays them over the SSH connection. Relayed hooks use a token derived for that environment, and only loopback `Host` headers are accepted. Prompts that arrive through hooks are shown but never answered.
 
-**Set up a host:**
+**Set up a host.** Nothing needs installing by hand. The host needs `sshd`, a POSIX shell, and Claude Code installed and logged in once.
 
-1. Install the node on the host, from this machine:
+1. Add the host under **Settings → Remote**. Fill in the SSH host or alias and the allowed roots on the host. For hook relay, also give a port such as 7789.
+2. That's it. The dashboard connects. If agent-tracker is missing on the host, it installs it (*Install and update agent-tracker on the host automatically*, on by default):
+   - It checks the host's OS and architecture.
+   - It copies agent-tracker to `~/.local/bin/agent-tracker`: this binary, or for another platform a build that `./scripts/install.sh` makes in `~/.local/share/agent-tracker/dist/` (linux/darwin, amd64/arm64).
+   - It installs the Agent SDK bridge in `~/.local/share/agent-tracker/bridge`. It uses `npm ci` when the host has Node.js 18+ and npm. Otherwise it copies the bridge with its `node_modules` from this machine.
+   - If the host has no Node.js, it copies this machine's `node` to `~/.local/share/agent-tracker/node/bin/node`. This works only when the OS and architecture match.
+   - It runs `agent-tracker node --check` and connects.
+   Each part is compared by SHA-256 first, so a host that is up to date costs one round trip. Nothing is installed system-wide, and no root access is needed.
+3. **Updates.** When the dashboard connects to a host running a different version, it updates the host the same way. Updates are attempted at most every 15 minutes per host. *Install agent-tracker on host* / *Update agent-tracker on host* on the host's card does the same on demand and shows each step.
 
-   ```bash
-   agent-tracker remote setup [-p port] [-l user] [-i key] [-J jump] [--accept-new] myhost
-   ```
+To do it from a terminal instead, for example before you restrict the key, run:
 
-   This checks the host's OS and architecture. It copies this binary to `~/.local/bin/agent-tracker` on the host and installs the Agent SDK bridge there with `npm ci`, which needs Node.js on the host. It then prints `agent-tracker node --check`. For a different OS or architecture, cross-compile and pass `--binary`.
-2. Add the host under **Settings → Remote**. Fill in the SSH host or alias, the allowed roots on the host and, if you want hook relay, a port such as 7789.
-3. Click *Test connection*.
+```bash
+agent-tracker remote setup [-p port] [-l user] [-i key] [-J jump] [--accept-new] [--binary path] [--no-bridge] myhost
+```
+
+**Spreading agents across machines.** Each host's card shows its capacity: CPUs, load, free memory, and how many sessions the dashboard runs there. The **Environment** list in *New Claude session* shows how busy each host is ("2 agents · 35% CPU busy"), or *unreachable*, so you can start the next agent on the machine with room.
 
 **Least privilege (recommended).** Give the dashboard its own key and restrict that key on the host in `~/.ssh/authorized_keys`, so it can do nothing except run the node:
 
 ```text
 restrict,command="~/.local/bin/agent-tracker node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA... agent-tracker
 ```
+
+A restricted key cannot copy files, so the dashboard cannot install or update the host with it. The install reports this. Update such hosts with `agent-tracker remote setup` and an unrestricted key.
 
 The systemd service has no ssh-agent. Use a key without a passphrase that is restricted as above, or set `SSH_AUTH_SOCK` in `~/.config/agent-tracker/env`. `AGENT_TRACKER_SSH` selects a different ssh client.
 

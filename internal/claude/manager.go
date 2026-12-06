@@ -38,6 +38,11 @@ type Config struct {
 	HistoryEvery time.Duration
 	Demo         bool
 	SSHPath      string // ssh client for remote environments
+	// Version is this build's version; SSH hosts with another are updated.
+	Version string
+	// DistDir holds agent-tracker builds for other platforms, copied to
+	// SSH hosts that need them (agent-tracker-<os>-<arch>).
+	DistDir string
 	// HookToken seeds per-environment tokens for hooks relayed by remote nodes.
 	HookToken string
 	// PeerIdentity is this instance's TLS identity for peers (nil disables peers).
@@ -172,6 +177,8 @@ type Capabilities struct {
 	AccountWide   string         `json:"account_wide"`
 	SSHPath       string         `json:"ssh_path"`
 	Remotes       []RemoteStatus `json:"remotes"`
+	// LocalLoad is this machine's capacity, beside each remote's Load.
+	LocalLoad *HostLoad `json:"local_load,omitempty"`
 }
 
 // Detect feature-detects the installed Claude Code CLI and bridge.
@@ -256,6 +263,7 @@ func (m *Manager) Capabilities() Capabilities {
 	}
 	m.mu.Unlock()
 	c.SSHPath = m.cfg.SSHPath
+	c.LocalLoad = ReadHostLoad(m.hostedCount())
 	c.Remotes = []RemoteStatus{}
 	for _, r := range runners {
 		c.Remotes = append(c.Remotes, r.Status())
@@ -517,6 +525,7 @@ func (m *Manager) pollRemote(ctx context.Context, env core.Environment, r *sshRu
 	}
 	var out struct {
 		Entries []agentEntry `json:"entries"`
+		Load    *HostLoad    `json:"load"`
 	}
 	if err := json.Unmarshal(res, &out); err != nil {
 		return
@@ -524,6 +533,9 @@ func (m *Manager) pollRemote(ctx context.Context, env core.Environment, r *sshRu
 	now := time.Now()
 	r.mu.Lock()
 	r.lastOK, r.err = now, ""
+	if out.Load != nil {
+		r.load = out.Load
+	}
 	needHistory := r.historyAt.IsZero()
 	r.mu.Unlock()
 	m.mu.Lock()
@@ -560,6 +572,7 @@ func (m *Manager) runner(env core.Environment) *sshRunner {
 		onHook:  func(ev HookEvent, rc string, g *GitInfo) { m.relayHook(id, ev, rc, g) }}
 	r.onUp = func(prev string, h NodeHello) { m.remoteUp(id, r, prev, h) }
 	r.onDown = func() { m.Notify() }
+	r.onFail = func(err error) { m.remoteConnectFailed(id, r, err) }
 	m.runners[id] = r
 	return r
 }

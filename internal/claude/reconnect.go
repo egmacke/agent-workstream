@@ -74,6 +74,10 @@ func (m *Manager) remoteUp(envID string, r *sshRunner, prev string, h NodeHello)
 		m.log.Warn("events from the host were dropped while disconnected; re-reading state", "env", envID)
 	}
 	m.persistNodeStates()
+	r.mu.Lock()
+	r.load = h.Load
+	r.mu.Unlock()
+	m.remoteVersionCheck(envID, r, h)
 	m.requestHistoryOn(envID, r)
 	m.pollRemote(m.runCtx, env, r)
 	m.Notify()

@@ -1,20 +1,14 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -129,99 +123,25 @@ func remoteCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "remote setup: ssh not found")
 		return 1
 	}
-	run := func(stdin io.Reader, remote string) (string, error) {
-		cmd := exec.Command(sshPath, claude.SSHArgs(t, remote)...)
-		cmd.Stdin = stdin
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		err := cmd.Run()
-		if err != nil {
-			return out.String(), fmt.Errorf("%v: %s", err, strings.TrimSpace(errb.String()))
-		}
-		return out.String(), nil
-	}
-	step := func(msg string) { fmt.Printf("==> %s\n", msg) }
-
-	step("Checking " + claude.SSHDest(t))
-	uname, err := run(nil, "uname -sm")
+	p := defaultPaths()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := claude.Provision(ctx, t, claude.ProvisionOptions{
+		SSHPath: sshPath, Binary: *binary, DistDir: p["dist"], BridgeDir: p["bridge"], NodePath: nodePath(), NoBridge: *noBridge,
+		Progress: func(s string) { fmt.Printf("==> %s\n", s) },
+	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "remote setup:", err)
 		return 1
 	}
-	remoteOS, remoteArch := unameToGo(uname)
-	src := *binary
-	if src == "" {
-		if remoteOS != runtime.GOOS || remoteArch != runtime.GOARCH {
-			fmt.Fprintf(os.Stderr, "remote setup: host is %s/%s but this binary is %s/%s.\nBuild one for the host and pass it with --binary:\n  GOOS=%s GOARCH=%s CGO_ENABLED=0 go build -o agent-tracker-%s-%s ./cmd/agent-tracker\n",
-				remoteOS, remoteArch, runtime.GOOS, runtime.GOARCH, remoteOS, remoteArch, remoteOS, remoteArch)
-			return 1
-		}
-		if src, err = os.Executable(); err != nil {
-			fmt.Fprintln(os.Stderr, "remote setup:", err)
-			return 1
-		}
+	if res.Hello != nil {
+		b, _ := json.MarshalIndent(res.Hello, "", "  ")
+		fmt.Println(string(b))
 	}
-	f, err := os.Open(src)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "remote setup:", err)
-		return 1
-	}
-	step("Copying " + src + " to ~/.local/bin/agent-tracker")
-	_, err = run(f, "mkdir -p ~/.local/bin && cat > ~/.local/bin/agent-tracker.new && chmod 755 ~/.local/bin/agent-tracker.new && mv -f ~/.local/bin/agent-tracker.new ~/.local/bin/agent-tracker")
-	f.Close()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "remote setup:", err)
-		return 1
-	}
-	if !*noBridge {
-		bridgeDir := defaultPaths()["bridge"]
-		var buf bytes.Buffer
-		tw := tar.NewWriter(&buf)
-		for _, name := range []string{"bridge.mjs", "package.json", "package-lock.json"} {
-			b, err := os.ReadFile(filepath.Join(bridgeDir, name))
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "remote setup: bridge source %s: %v\n", bridgeDir, err)
-				return 1
-			}
-			_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(b)), ModTime: time.Now()})
-			_, _ = tw.Write(b)
-		}
-		_ = tw.Close()
-		step("Installing the Agent SDK bridge in ~/.local/share/agent-tracker/bridge (npm ci)")
-		_, err = run(&buf, "mkdir -p ~/.local/share/agent-tracker/bridge && tar -xf - -C ~/.local/share/agent-tracker/bridge && cd ~/.local/share/agent-tracker/bridge && npm ci --omit=dev --no-audit --no-fund --silent")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "remote setup: bridge install failed (Node.js 18+ and npm must be on the non-interactive PATH):", err)
-			fmt.Fprintln(os.Stderr, "Discovery still works without the bridge; re-run after installing Node.js, or use --no-bridge.")
-		}
-	}
-	step("Host capabilities")
-	out, err := run(nil, "~/.local/bin/agent-tracker node --check")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "remote setup:", err)
-		return 1
-	}
-	fmt.Print(out)
 	fmt.Printf("\nDone. Add an SSH environment for %q in Settings → Remote.\n", t.Host)
+	fmt.Println("The dashboard keeps it up to date from now on (unless auto-install is turned off for the host).")
 	fmt.Println("For least privilege, restrict the key in the host's ~/.ssh/authorized_keys, for example:")
 	fmt.Println(`  restrict,command="~/.local/bin/agent-tracker node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA... agent-tracker`)
+	fmt.Println("A restricted key cannot install updates: rerun this command with an unrestricted key after upgrading.")
 	return 0
-}
-
-func unameToGo(s string) (goos, goarch string) {
-	f := strings.Fields(strings.ToLower(s))
-	if len(f) < 2 {
-		return "unknown", "unknown"
-	}
-	goos = f[0]
-	switch f[1] {
-	case "x86_64", "amd64":
-		goarch = "amd64"
-	case "aarch64", "arm64":
-		goarch = "arm64"
-	case "armv7l", "armv6l":
-		goarch = "arm"
-	default:
-		goarch = f[1]
-	}
-	return goos, goarch
 }

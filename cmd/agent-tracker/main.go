@@ -90,7 +90,8 @@ func defaultPaths() map[string]string {
 			}
 		}
 	}
-	return map[string]string{"config": cfg, "data": data, "db": filepath.Join(data, "agent-tracker.db"), "bridge": bridge, "env": filepath.Join(cfg, "env")}
+	return map[string]string{"config": cfg, "data": data, "db": filepath.Join(data, "agent-tracker.db"), "bridge": bridge, "env": filepath.Join(cfg, "env"),
+		"dist": filepath.Join(data, "dist")}
 }
 
 func claudePath() string {
@@ -98,7 +99,7 @@ func claudePath() string {
 }
 
 func nodePath() string {
-	return lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node")
+	return lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node", claude.RemoteNodePathFallback)
 }
 
 // lookup finds a binary without relying on an interactive shell's PATH.
@@ -220,6 +221,7 @@ func build(o options) (*web.Server, *app.App, error) {
 	cm := claude.New(claude.Config{
 		ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: paths["bridge"], Demo: demo,
 		SSHPath: lookup("AGENT_TRACKER_SSH", "ssh"), HookToken: tok, PeerIdentity: ident,
+		Version: version, DistDir: paths["dist"],
 	}, st, log)
 	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
 	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, Version: version, Paths: paths, Started: time.Now(),

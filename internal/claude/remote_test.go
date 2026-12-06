@@ -312,7 +312,7 @@ func TestValidateSSH(t *testing.T) {
 // A persistent node keeps sessions through a dropped connection, a
 // dashboard restart and reports a host restart.
 func TestSSHReconnect(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("AT_FAKE_PERSIST", "1")
 	f := newRemoteFixture(t, "")
 	m := f.m
@@ -419,7 +419,7 @@ func TestSSHReconnect(t *testing.T) {
 }
 
 func killFakeDaemon(t *testing.T) {
-	matches, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "agent-tracker", "*.sock.pid"))
+	matches, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "agent-tracker", "run", "*.sock.pid"))
 	for _, p := range matches {
 		b, _ := os.ReadFile(p)
 		if pid, err := strconv.Atoi(string(b)); err == nil {

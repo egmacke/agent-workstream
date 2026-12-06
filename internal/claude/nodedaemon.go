@@ -34,25 +34,36 @@ type DaemonConfig struct {
 }
 
 // NodeSocket returns the socket path for a node configuration. Different
-// roots, hook ports or versions get separate nodes.
+// roots or hook ports get separate nodes. The version is left out: a newer
+// binary attaches to the running node, which keeps its sessions and
+// restarts into the new binary once none run (see restartIfUpdated).
 func NodeSocket(cfg NodeConfig) (string, error) {
 	dir, err := nodeRuntimeDir()
 	if err != nil {
 		return "", err
 	}
-	h := sha256.Sum256([]byte(strings.Join([]string{cfg.Version, cfg.ClaudePath, cfg.BridgeDir, cfg.HookListen, strings.Join(cfg.Roots, "\x00")}, "\x01")))
+	h := sha256.Sum256([]byte(strings.Join([]string{cfg.ClaudePath, cfg.BridgeDir, cfg.HookListen, strings.Join(cfg.Roots, "\x00")}, "\x01")))
 	return filepath.Join(dir, "node-"+hex.EncodeToString(h[:6])+".sock"), nil
 }
 
-// nodeRuntimeDir is $XDG_RUNTIME_DIR/agent-tracker, or a per-user
-// directory under the temp dir, created 0700 and checked to be ours.
+// nodeRuntimeDir is $XDG_STATE_HOME/agent-tracker/run (~/.local/state by
+// default), or a per-user directory under the temp dir when that path is
+// too long for a unix socket. It is created 0700 and checked to be ours.
+// $XDG_RUNTIME_DIR is not used: systemd-logind removes it when the user's
+// last login ends, which would orphan a node that outlives the connection.
 func nodeRuntimeDir() (string, error) {
-	base := os.Getenv("XDG_RUNTIME_DIR")
-	name := "agent-tracker"
-	if base == "" {
-		base, name = os.TempDir(), fmt.Sprintf("agent-tracker-%d", os.Getuid())
+	dir := ""
+	if base := os.Getenv("XDG_STATE_HOME"); base != "" {
+		dir = filepath.Join(base, "agent-tracker", "run")
+	} else if h, err := os.UserHomeDir(); err == nil {
+		dir = filepath.Join(h, ".local", "state", "agent-tracker", "run")
 	}
-	dir := filepath.Join(base, name)
+	// sun_path holds 104-108 bytes; leave room for "/node-<12 hex>.sock.lock".
+	if dir == "" || len(dir) > 80 {
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("agent-tracker-%d", os.Getuid()))
+	} else if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return "", err
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", err
 	}
@@ -102,6 +113,7 @@ func RunNodeDaemon(ctx context.Context, cfg NodeConfig, dc DaemonConfig) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	n := newNode(cfg, true)
+	n.restart = cancel
 	defer n.bridge.Stop()
 	n.start(ctx)
 	go func() {
@@ -116,6 +128,9 @@ func RunNodeDaemon(ctx context.Context, cfg NodeConfig, dc DaemonConfig) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+			}
+			if n.restartIfUpdated() {
+				return
 			}
 			n.outMu.Lock()
 			since := n.detached

@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/egmacke/agent-tracker/internal/core"
@@ -148,6 +147,12 @@ type RemoteStatus struct {
 	Persistent   bool       `json:"persistent,omitempty"`
 	Reconnecting bool       `json:"reconnecting,omitempty"`
 	DownSince    *time.Time `json:"down_since,omitempty"`
+	// Install is the latest install or update of agent-tracker on the host.
+	Install *InstallStatus `json:"install,omitempty"`
+	// Load is the host's capacity, refreshed with each poll.
+	Load *HostLoad `json:"load,omitempty"`
+	// AutoInstall: the dashboard installs and updates agent-tracker itself.
+	AutoInstall bool `json:"auto_install,omitempty"`
 }
 
 type sshRunner struct {
@@ -163,6 +168,7 @@ type sshRunner struct {
 	// before (empty the first time).
 	onUp   func(prevInstance string, h NodeHello)
 	onDown func()
+	onFail func(error) // a connection attempt failed
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd
@@ -185,6 +191,10 @@ type sshRunner struct {
 	persistent bool      // the node keeps sessions across connections
 	downSince  time.Time // when the connection was lost (zero while up)
 	retrying   bool      // a reconnect timer is pending
+
+	load         *HostLoad     // from the latest poll
+	install      InstallStatus // latest install or update of the host
+	installTried time.Time     // when the last one started
 }
 
 // Reconnect back-off: quick at first (a blip), at most every 30s.
@@ -221,7 +231,12 @@ func (r *sshRunner) Status() RemoteStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st := RemoteStatus{Env: r.envID, Kind: "ssh", Name: r.envID, Target: SSHDest(r.target), Connected: r.cmd != nil && r.hello != nil, Error: r.err, Hello: r.hello, Control: true,
-		Persistent: r.persistent, Reconnecting: r.retrying}
+		Persistent: r.persistent, Reconnecting: r.retrying, Load: r.load, AutoInstall: !r.target.NoAutoInstall}
+	if r.install.At != nil {
+		in := r.install
+		in.Steps = append([]string(nil), in.Steps...)
+		st.Install = &in
+	}
 	if !r.downSince.IsZero() {
 		t := r.downSince
 		st.DownSince = &t
@@ -289,6 +304,9 @@ func (r *sshRunner) ensure(ctx context.Context, force bool) error {
 		}
 		r.mu.Unlock()
 		if err != nil {
+			if r.onFail != nil {
+				go r.onFail(err)
+			}
 			r.scheduleRetry()
 		}
 		return err
@@ -300,7 +318,7 @@ func (r *sshRunner) connect() error {
 		return errors.New("ssh client not found (set AGENT_TRACKER_SSH)")
 	}
 	cmd := exec.Command(r.sshPath, SSHArgs(r.target, NodeCommand(r.target)...)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	cmd.SysProcAttr = childAttr()
 	in, err1 := cmd.StdinPipe()
 	out, err2 := cmd.StdoutPipe()
 	errp, err3 := cmd.StderrPipe()

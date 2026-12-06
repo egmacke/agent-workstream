@@ -979,6 +979,24 @@ function remoteBadge(st, enabled) {
   return `<span class="st bad">unreachable</span> <span class="faint">${esc(st.error || '')}${next}</span>`;
 }
 
+// loadText summarises a host's capacity: "16 CPUs · load 3.2 · 12.0 GiB free · 2 dashboard sessions".
+function loadText(l) {
+  if (!l) return '';
+  const parts = [`${l.cpus} CPU${l.cpus === 1 ? '' : 's'}`];
+  if (l.load1 >= 0) parts.push(`load ${l.load1.toFixed(1)}`);
+  if (l.mem_avail_mb) parts.push(`${(l.mem_avail_mb / 1024).toFixed(1)} GiB free`);
+  parts.push(`${l.hosted} dashboard session${l.hosted === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
+function installText(i) {
+  if (!i) return '';
+  const head = i.running ? 'Installing…' : i.error ? 'Install failed' : 'Installed';
+  const when = i.at ? ` (${i.auto ? 'automatic, ' : ''}${ago(i.at)})` : '';
+  const last = (i.steps || []).slice(-1)[0] || '';
+  return `<dt>agent-tracker</dt><dd>${esc(head + when)}${i.running && last ? ': ' + esc(last) : ''}${i.error ? `<br><span class="bad">${esc(i.error)}</span>` : ''}${i.warning ? `<br><span class="faint">${esc(i.warning)}</span>` : ''}</dd>`;
+}
+
 function renderRemoteTab(el) {
   const envs = sshEnvs();
   const editing = envs.find((e) => e.id === S.editEnv) || null;
@@ -994,16 +1012,21 @@ function renderRemoteTab(el) {
       <dt>Control</dt><dd>${h.bridge ? 'Agent SDK bridge installed: sessions can be started and controlled' : 'no bridge: ' + esc(h.bridge_reason || '') + ' (discovery only)'}</dd>
       <dt>Hook relay</dt><dd>${h.hook_listen ? 'listening on the host at ' + esc(h.hook_listen) : esc(h.hook_error || 'off')}</dd>
       ${(h.roots || []).length ? `<dt>Host-side roots</dt><dd class="mono">${esc(h.roots.join(', '))}</dd>` : ''}` : ''}
+      ${h?.update_pending ? '<dt>Update</dt><dd>A newer agent-tracker is installed; the host switches to it when its sessions finish.</dd>' : ''}
+      ${st?.load ? `<dt>Capacity</dt><dd>${esc(loadText(st.load))}</dd>` : ''}
       <dt>Allowed roots</dt><dd class="mono">${esc((x.roots || []).join(', '))}</dd>
-      ${st?.last_ok ? `<dt>Last contact</dt><dd>${esc(ago(st.last_ok))}</dd>` : ''}</dl>
+      ${st?.last_ok ? `<dt>Last contact</dt><dd>${esc(ago(st.last_ok))}</dd>` : ''}
+      ${installText(st?.install)}</dl>
       <div class="line"><button class="btn" data-env-test="${esc(x.id)}">Test connection</button>
+        <button class="btn" data-env-install="${esc(x.id)}" ${st?.install?.running ? 'disabled' : ''}>${st?.install?.running ? 'Installing…' : (h ? 'Update agent-tracker on host' : 'Install agent-tracker on host')}</button>
         <button class="btn" data-env-hooks="install" data-env="${esc(x.id)}">Install hooks on host</button>
         <button class="btn" data-env-hooks="uninstall" data-env="${esc(x.id)}">Remove hooks</button>
         <button class="btn" data-env-edit="${esc(x.id)}">Edit</button>
         <button class="btn danger" data-env-del="${esc(x.id)}" data-env-ws="${esc(x.ws)}">Remove</button></div></div>`;
   }).join('');
   el.innerHTML = `<h3>SSH hosts</h3>
-    <p class="faint">The dashboard runs <code>agent-tracker node</code> on the host through your <code>ssh</code> client: traffic is encrypted and authenticated by SSH, the host key must already be known (unless you choose accept-new), and agent and port forwarding stay off. ~/.ssh/config aliases, keys and ProxyJump apply. The node runs a fixed set of operations, not a shell. Install it with <code>agent-tracker remote setup &lt;host&gt;</code>.</p>
+    <p class="faint">The dashboard runs <code>agent-tracker node</code> on the host through your <code>ssh</code> client: traffic is encrypted and authenticated by SSH, the host key must already be known (unless you choose accept-new), and agent and port forwarding stay off. ~/.ssh/config aliases, keys and ProxyJump apply. The node runs a fixed set of operations, not a shell.</p>
+    <p class="faint"><strong>Nothing to install by hand.</strong> When you add a host, the dashboard copies agent-tracker to <code>~/.local/bin</code> on it, with the Agent SDK bridge (and Node.js, if the host has none), and updates them when this dashboard is updated. Only Claude Code must be installed and logged in on the host. Turn off <em>Install and update agent-tracker on the host automatically</em> to do this yourself with <code>agent-tracker remote setup &lt;host&gt;</code>.</p>
     ${rows || '<p class="faint">No SSH hosts yet.</p>'}
     <h3>${editing ? 'Edit ' + esc(e.id) : 'Add an SSH host'}</h3>
     <form id="env-form" class="form">
@@ -1019,6 +1042,7 @@ function renderRemoteTab(el) {
       <label for="e-hookport">Hook relay port on the host (0 = off)</label><input type="text" id="e-hookport" class="mono" value="${esc(t.hook_port ?? 0)}" inputmode="numeric">
       <label for="e-persist">Keep sessions running when the connection drops (re-attach on reconnect)</label><input type="checkbox" id="e-persist" ${t.no_persist ? '' : 'checked'}>
       <label for="e-autoresume">Resume sessions that were working when the host restarted</label><input type="checkbox" id="e-autoresume" ${t.auto_resume ? 'checked' : ''}>
+      <label for="e-autoinstall">Install and update agent-tracker on the host automatically</label><input type="checkbox" id="e-autoinstall" ${t.no_auto_install ? '' : 'checked'}>
       <label for="e-profile">Claude profile on the host (blank = ~/.claude)</label><input type="text" id="e-profile" class="mono" value="${esc(e.profile || '')}">
       <label for="e-roots">Allowed checkout roots on the host</label><textarea id="e-roots" class="mono" required>${esc(lines(e.roots))}</textarea>
       <label for="e-en">Enabled</label><input type="checkbox" id="e-en" ${e.enabled ? 'checked' : ''}>
@@ -1031,7 +1055,7 @@ function renderRemoteTab(el) {
     const v = (id) => $('#' + id).value.trim();
     const env = { ...(editing || {}), id: v('e-id'), kind: 'ssh', host: v('e-host'), profile: v('e-profile'), roots: splitLines(v('e-roots')), enabled: $('#e-en').checked,
       ssh: { host: v('e-host'), user: v('e-user'), port: parseInt(v('e-port'), 10) || 0, identity_file: v('e-key'), proxy_jump: v('e-jump'), host_key_policy: v('e-hk'), command: v('e-cmd'), hook_port: parseInt(v('e-hookport'), 10) || 0,
-        no_persist: !$('#e-persist').checked, auto_resume: $('#e-autoresume').checked } };
+        no_persist: !$('#e-persist').checked, auto_resume: $('#e-autoresume').checked, no_auto_install: !$('#e-autoinstall').checked } };
     delete env.ws; delete env.wsName;
     try {
       await api('/api/environments', { workspace: editing ? editing.ws : v('e-ws'), environment: env });
@@ -1054,6 +1078,16 @@ function renderRemoteTab(el) {
     b.onclick = async () => {
       b.disabled = true; b.textContent = 'Connecting…';
       try { const r = await api('/api/environments/test', { id: b.dataset.envTest }); toast('Connected to ' + (r.status.host || r.status.target)); } catch (err) { toast(err.message, true); }
+      await reboot(); renderSettingsTab('remote');
+    };
+  });
+  $$('[data-env-install]', el).forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Installing…';
+      try {
+        const r = await api('/api/environments/install', { id: b.dataset.envInstall });
+        toast(r.result.warning ? 'Installed, with a warning: ' + r.result.warning : (r.result.changed ? 'agent-tracker installed on the host' : 'The host is up to date'), !!r.result.warning);
+      } catch (err) { toast(err.message, true); }
       await reboot(); renderSettingsTab('remote');
     };
   });
@@ -1197,6 +1231,21 @@ async function reboot() {
   await loadOverview();
 }
 
+// envCapacity is a short note on how busy an environment's host is, for
+// choosing where to run one more agent.
+function envCapacity(e) {
+  const caps = S.boot.capabilities || {};
+  let l = null;
+  if (e.kind === 'ssh') {
+    const st = remoteStatus(e.id);
+    if (st && !st.connected) return ' · unreachable';
+    l = st?.load;
+  } else if (!e.peer_name) l = caps.local_load;
+  if (!l) return '';
+  const busy = l.load1 >= 0 && l.cpus ? ` · ${Math.round((100 * l.load1) / l.cpus)}% CPU busy` : '';
+  return ` · ${l.hosted} agent${l.hosted === 1 ? '' : 's'}${busy}`;
+}
+
 function openNewSession(opts = {}) {
   const envs = [];
   for (const w of S.boot.workspaces) for (const e of w.environments || []) if (e.enabled && !envs.some((x) => x.id === e.id)) envs.push({ ...e, ws: w.id });
@@ -1206,7 +1255,7 @@ function openNewSession(opts = {}) {
     <form id="ns-form" class="form">
       ${opts.resume || opts.cwd ? '' : '<div class="full" id="ns-where"></div>'}
       <div class="full form-sub" id="ns-other">
-      <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${e.label ? esc(e.label) : esc(e.id)}${e.kind === 'ssh' ? ' (ssh ' + esc(e.ssh?.host || e.host || '') + ')' : ''} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
+      <label for="ns-env">Environment</label><select id="ns-env">${envs.map((e) => `<option value="${esc(e.id)}" data-ws="${esc(e.ws)}" ${e === env0 ? 'selected' : ''}>${e.label ? esc(e.label) : esc(e.id)}${e.kind === 'ssh' ? ' (ssh ' + esc(e.ssh?.host || e.host || '') + ')' : ''} — ${esc((e.roots || []).join(', '))}${esc(envCapacity(e))}</option>`).join('')}</select>
       <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}">
       </div>
       ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}

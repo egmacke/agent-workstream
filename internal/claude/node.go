@@ -74,6 +74,11 @@ type NodeHello struct {
 	Roots         []string `json:"roots,omitempty"`
 	HookListen    string   `json:"hook_listen,omitempty"`
 	HookError     string   `json:"hook_error,omitempty"`
+	// UpdatePending: a newer agent-tracker was installed on the host; this
+	// node restarts into it once no sessions run.
+	UpdatePending bool `json:"update_pending,omitempty"`
+	// Load: the host's capacity, for choosing where to run more agents.
+	Load *HostLoad `json:"load,omitempty"`
 }
 
 // Hosted is an SDK session run by a node.
@@ -132,6 +137,11 @@ type node struct {
 	client    *nodeClient // attached dashboard (after its hello), or nil
 	detached  time.Time   // when the last client left (zero while attached)
 
+	exe      string      // this node's binary, to notice an update
+	exeStat  os.FileInfo // as it was when the node started
+	draining bool        // restarting for an update: refuse new sessions
+	restart  func()      // ends a persistent node (nil otherwise)
+
 	mu       sync.Mutex
 	hosted   map[string]*Hosted
 	token    string
@@ -168,6 +178,11 @@ func newNode(cfg NodeConfig, persistent bool) *node {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	n := &node{cfg: cfg, persistent: persistent, instance: newID(), hosted: map[string]*Hosted{}, detached: time.Now()}
+	if exe, err := os.Executable(); err == nil {
+		if st, err := os.Stat(exe); err == nil {
+			n.exe, n.exeStat = exe, st
+		}
+	}
 	n.bridge = &Bridge{Dir: cfg.BridgeDir, NodePath: cfg.NodePath, OnEvent: n.onBridge, Log: cfg.Log}
 	return n
 }
@@ -331,6 +346,11 @@ func (n *node) handle(ctx context.Context, c *nodeClient, r nodeReq) {
 	case "agents":
 		v, err := n.agents(ctx, r.Profile)
 		n.reply(c, r.ID, v, err)
+	case "update":
+		// A newer binary was installed: restart into it now if idle.
+		n.reply(c, r.ID, map[string]bool{"pending": n.updatePending(), "restarting": n.restartIfUpdated()}, nil)
+	case "load":
+		n.reply(c, r.ID, ReadHostLoad(n.hostedCount()), nil)
 	case "checkdir":
 		g, err := n.checkDir(r.Cwd, r.Roots)
 		n.reply(c, r.ID, map[string]any{"git": g}, err)
@@ -374,6 +394,8 @@ func (n *node) hello(ctx context.Context) NodeHello {
 	}
 	h.Bridge, h.BridgeReason = n.bridge.Available()
 	h.Instance, h.Persistent = n.instance, n.persistent
+	h.UpdatePending = n.updatePending()
+	h.Load = ReadHostLoad(n.hostedCount())
 	n.mu.Lock()
 	h.HookListen, h.HookError = n.hookAddr, n.hookErr
 	for _, x := range n.hosted {
@@ -404,7 +426,7 @@ func (n *node) agents(ctx context.Context, profile string) (any, error) {
 		g := LookupGit(entries[i].Cwd)
 		entries[i].Git = &g
 	}
-	return map[string]any{"entries": entries}, nil
+	return map[string]any{"entries": entries, "load": ReadHostLoad(n.hostedCount())}, nil
 }
 
 // checkDir verifies a working directory against the dashboard's roots and,
@@ -441,6 +463,13 @@ func (n *node) handleBridge(r nodeReq) {
 	delete(cmd, "claudePath")
 	delete(cmd, "env")
 	if op == "start" {
+		n.mu.Lock()
+		draining := n.draining
+		n.mu.Unlock()
+		if draining {
+			failStart(errors.New("the host's agent-tracker is restarting to apply an update; start the session again in a few seconds"))
+			return
+		}
 		cwd, _ := cmd["cwd"].(string)
 		if _, err := n.checkDir(cwd, r.Roots); err != nil {
 			failStart(err)
@@ -605,4 +634,34 @@ func (n *node) hooks(op, profile string) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"path": path, "events": hookcfg.Events}, nil
+}
+
+// updatePending reports whether the node's binary was replaced since it started.
+func (n *node) updatePending() bool {
+	if n.exe == "" || n.exeStat == nil {
+		return false
+	}
+	st, err := os.Stat(n.exe)
+	return err == nil && !os.SameFile(st, n.exeStat)
+}
+
+// restartIfUpdated ends a persistent node whose binary was replaced, once it
+// runs no sessions. The dashboard reconnects and starts the new binary.
+func (n *node) restartIfUpdated() bool {
+	if n.restart == nil || !n.updatePending() {
+		return false
+	}
+	n.mu.Lock()
+	if len(n.hosted) > 0 || n.draining {
+		n.mu.Unlock()
+		return false
+	}
+	n.draining = true
+	n.mu.Unlock()
+	n.cfg.Log.Info("node restarting into the updated binary")
+	go func() {
+		time.Sleep(200 * time.Millisecond) // let the reply go out
+		n.restart()
+	}()
+	return true
 }

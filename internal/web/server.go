@@ -157,6 +157,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/environments/delete", s.deleteEnvironment)
 	post("/api/environments/test", s.testEnvironment)
 	post("/api/environments/hooks", s.environmentHooks)
+	post("/api/environments/install", s.installEnvironment)
 	post("/api/peers", s.savePeer)
 	post("/api/peers/delete", s.deletePeer)
 	post("/api/peers/test", s.testPeer)
@@ -553,6 +554,24 @@ func (s *Server) testEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": st})
+}
+
+// installEnvironment installs or updates agent-tracker on an SSH host.
+func (s *Server) installEnvironment(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Minute)
+	defer cancel()
+	s.App.Store.Audit("environment.install", b.ID)
+	res, err := s.App.Claude.InstallRemote(ctx, b.ID)
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"error": err.Error(), "result": res})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"result": res})
 }
 
 func (s *Server) environmentHooks(w http.ResponseWriter, r *http.Request) {

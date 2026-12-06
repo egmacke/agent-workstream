@@ -327,6 +327,10 @@ type SSHTarget struct {
 	// AutoResume resumes sessions that were working when the host restarted
 	// (at most 3 times per session a day). Off: they wait for Resume.
 	AutoResume bool `json:"auto_resume,omitempty"`
+	// NoAutoInstall stops the dashboard installing and updating
+	// agent-tracker on the host by itself (Settings → Remote → Install
+	// still works).
+	NoAutoInstall bool `json:"no_auto_install,omitempty"`
 }
 
 // Peer is another agent-tracker instance whose Claude sessions this
