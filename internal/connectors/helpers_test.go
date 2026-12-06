@@ -1,7 +1,9 @@
 package connectors
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -95,4 +97,20 @@ func decodeData[T any](t *testing.T, it core.Item) T {
 		t.Fatalf("decode data for %s: %v", it.Ref, err)
 	}
 	return v
+}
+
+// A cancelled context ends a retry wait at once.
+func TestHTTPBackoffHonoursContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := NewHTTP().Do(ctx, request("GET", srv.URL, nil, nil), nil)
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+		t.Fatalf("err = %v after %v", err, time.Since(start))
+	}
 }

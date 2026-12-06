@@ -337,6 +337,10 @@ func (s *Server) testPeer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveGrant(w http.ResponseWriter, r *http.Request) {
+	if isLAN(r) { // granting control to peers stays on this machine
+		fail(w, errors.New("only on the loopback address"))
+		return
+	}
 	var g core.PeerGrant
 	if err := decode(r, &g); err != nil {
 		fail(w, err)
@@ -375,6 +379,10 @@ func UpsertGrant(get func() []core.PeerGrant, save func([]core.PeerGrant) error,
 }
 
 func (s *Server) deleteGrant(w http.ResponseWriter, r *http.Request) {
+	if isLAN(r) { // granting control to peers stays on this machine
+		fail(w, errors.New("only on the loopback address"))
+		return
+	}
 	var b struct{ Fingerprint string }
 	if err := decode(r, &b); err != nil {
 		fail(w, err)

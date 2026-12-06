@@ -120,8 +120,13 @@ func (c *Client) post(ctx context.Context, u string, form url.Values, body any, 
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err := json.Unmarshal(b, out); err != nil && resp.StatusCode < 300 {
-		return resp.StatusCode, fmt.Errorf("unexpected response: %w", err)
+	// A server error or a body that is not JSON (a proxy page, say) is
+	// transient: it must not be read as a revoked grant.
+	if resp.StatusCode >= 500 {
+		return resp.StatusCode, fmt.Errorf("token endpoint: HTTP %d", resp.StatusCode)
+	}
+	if err := json.Unmarshal(b, out); err != nil {
+		return resp.StatusCode, fmt.Errorf("unexpected response (HTTP %d): %w", resp.StatusCode, err)
 	}
 	return resp.StatusCode, nil
 }

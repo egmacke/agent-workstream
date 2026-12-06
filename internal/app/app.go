@@ -41,7 +41,10 @@ type App struct {
 	mu      sync.Mutex
 	running map[string]bool // ws/source
 	cache   map[string]cached
-	ghTok   struct {
+	// ghTok has its own lock: `gh auth token` can take seconds and must
+	// not stall everything else that takes mu.
+	ghTok struct {
+		sync.Mutex
 		at  time.Time
 		tok string
 	}
@@ -131,8 +134,8 @@ var Sources = []string{"shortcut", "github", "notion"}
 
 // ghToken reads a token from the GitHub CLI (cached; avoids frequent spawning).
 func (a *App) ghToken() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.ghTok.Lock()
+	defer a.ghTok.Unlock()
 	if a.ghTok.tok != "" && time.Since(a.ghTok.at) < 30*time.Minute {
 		return a.ghTok.tok
 	}
@@ -218,11 +221,32 @@ func (a *App) resolve(wsID string) {
 	_ = a.Store.ReplaceDerivedLinks(wsID, core.ResolveLinks(wsID, items))
 }
 
-// RunSync schedules background syncs with bounded concurrency.
+// historyKeep is how long ended sessions and retired records are kept.
+const historyKeep = 30 * 24 * time.Hour
+
+// prune drops history older than historyKeep (see store.Prune).
+func (a *App) prune() {
+	n, err := a.Store.Prune(time.Now().Add(-historyKeep))
+	switch {
+	case err != nil:
+		a.Log.Warn("prune failed", "err", err)
+	case n > 0:
+		a.Log.Info("pruned old history", "rows", n)
+		a.Changed()
+	}
+}
+
+// RunSync schedules background syncs with bounded concurrency, and prunes
+// old history once a day.
 func (a *App) RunSync(ctx context.Context) {
 	sem := make(chan struct{}, 2)
 	last := map[string]time.Time{}
+	var pruned time.Time
 	for {
+		if time.Since(pruned) > 24*time.Hour {
+			pruned = time.Now()
+			a.prune()
+		}
 		wss, _ := a.Store.Workspaces()
 		statuses, _ := a.Store.SyncStatuses()
 		for _, st := range statuses {

@@ -265,7 +265,7 @@ curl -s http://127.0.0.1:7788/api/hooks/snippet | jq '{hooks}' > /tmp/at-hooks.j
 claude --settings /tmp/at-hooks.json
 ```
 
-To enrol **another host for observation only**, forward the dashboard port to it over SSH (`ssh -R 7788:127.0.0.1:7788 host`) and install the same hook JSON there. Its sessions appear with that host's name, observed only. An [SSH environment](#remote-hosts-over-ssh) does this and more, so prefer it.
+To observe sessions on **another host**, add it as an [SSH environment](#remote-hosts-over-ssh) with a hook relay port and use *Install hooks on host*. Do not forward the dashboard port to the host (`ssh -R`): the loopback address needs no sign-in, so anyone on that host could then start sessions on this machine.
 
 ### Control path
 
@@ -311,9 +311,9 @@ An SSH environment lets the dashboard discover, start and control Claude session
   The node picks its own `claude` binary. It ignores any binary path or environment variables sent by the dashboard. It checks the working directory itself, with symlinks resolved on the host.
 - **Two layers of roots.** The environment's allowed roots are checked on the host. The host can also set its own limit with `agent-tracker node --roots`, which applies even if the dashboard is misconfigured.
 - **Same rules as local sessions.** Sessions the dashboard starts or resumes on the host are fully controllable. Terminal sessions are observed only, and resuming a live session is refused with 409. Duplicate and expired decisions are rejected.
-- **Outages and reboots.** By default `agent-tracker node` attaches to one long-lived node per user (and per roots/hook configuration) on the host, starting it if needed. That node runs the Agent SDK sessions and the hook relay, so sessions are not tied to the SSH connection:
+- **Outages and reboots.** By default `agent-tracker node` attaches to one long-lived node per user and dashboard environment (and per roots/hook configuration) on the host, starting it if needed. That node runs the Agent SDK sessions and the hook relay, so sessions are not tied to the SSH connection:
   - **The connection drops** (network outage, laptop suspend, dashboard restart): sessions keep running on the host, and their prompts stay pending. SSH keepalives notice a dead link within about 30 s. The dashboard reconnects by itself, backing off from 1 s to 30 s with jitter (*Test connection* retries at once). It then replays the events it missed (numbered, up to 20,000 events or 32 MiB are kept) and re-attaches to its sessions. Meanwhile they show *reconnecting* and cannot be controlled.
-  - **The host restarts** (or the node is killed): the dashboard sees a new node instance and marks the sessions it ran as *interrupted: the host restarted*, with their pending requests closed. You can resume them. With *Resume sessions that were working when the host restarted* turned on for the environment, sessions that were working are resumed automatically with a note asking Claude to check the state of its work and continue. This happens at most 3 times per session per day.
+  - **The host restarts** (or the node is killed): the dashboard sees a new node instance and marks the sessions it ran as *interrupted: the host restarted*, with their pending requests closed. You can resume them. With *Resume sessions that were working when the host restarted* turned on for the environment, sessions that were working are resumed automatically with a note asking Claude to check the state of its work and continue. This happens at once, at most 3 times per session per day. With it off, sessions that were working are resumed the next time someone opens the dashboard, so a person is around when they start again.
   - **Limits.** With no dashboard attached, the node exits after 10 minutes if no sessions run. After 24 hours it stops its sessions and exits, so agents do not run unwatched indefinitely (`--idle-exit`, `--detached-limit`).
   - **Isolation.** The node listens on a unix socket in `~/.local/state/agent-tracker/run/` (`$XDG_STATE_HOME`; a private `0700` directory under the temp dir when that path is too long for a socket), and checks that the connecting process belongs to the same user. Nothing new listens on the network.
   - **Survival requirements.** The node must outlive the SSH login. That is the default unless the host's logind sets `KillUserProcesses=yes`. In that case run `loginctl enable-linger` for the user on the host.
@@ -433,11 +433,11 @@ The installer sets `AGENT_TRACKER_ADDR=0.0.0.0:7788`, so the main UI listens on 
 To keep the dashboard on this machine only, set `AGENT_TRACKER_ADDR=127.0.0.1:7788` (or re-run the installer with `--no-lan`). `AGENT_TRACKER_LAN_LISTEN` can still add network access on a separate port while the main address stays on loopback.
 
 - **Encrypted.** Only TLS 1.3. Plain HTTP and older TLS versions are refused. By default the certificate is self-signed and generated in `~/.config/agent-tracker/web/`, for the host name, `<host>.local` and the machine's addresses. Browsers warn about it once: check that the fingerprint they show matches the one in Settings → Network access, or in the log line `network listener`. To use your own certificate, set `AGENT_TRACKER_TLS_CERT` and `AGENT_TRACKER_TLS_KEY`.
-- **Password sign-in.** Set the password with `agent-tracker web-password` or in Settings → Network access on the loopback address. It must be at least 12 characters and is stored as a PBKDF2-SHA256 hash (600,000 iterations). Until a password is set, nobody can sign in over the network. Setting a new password signs every browser out.
+- **Password sign-in.** Set the password with `agent-tracker web-password` or in Settings → Network access on the loopback address. It must be at least 12 characters and is stored as a PBKDF2-SHA256 hash (600,000 iterations). Until a password is set, nobody can sign in over the network. Setting a new password signs every browser out, including from the CLI while the service runs.
 - **Sessions.** Signing in sets a `__Host-` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`) that lasts 30 days. The database stores only its hash. *Sign out* ends it.
-- **Brute force.** Sign-in is refused for 15 minutes after 5 failures from an address, or 30 failures overall. Every attempt is audited.
+- **Brute force.** Sign-in is refused for 15 minutes after 5 failures from an address, or 30 failures overall. At most 2 passwords are checked at once; further attempts get HTTP 429. Every attempt is audited.
 - **Same protections as loopback.** Writes still need a same-origin `https` `Origin` header and the `X-Agent-Tracker` header. Requests whose `Host` is not this machine's name or address are refused (add others to `AGENT_TRACKER_ALLOWED_HOSTS`). HSTS is sent.
-- **Kept local.** Claude hooks and changing the password are accepted only on loopback.
+- **Kept local.** Claude hooks, changing the password and granting peers control are accepted only on loopback.
 - **Turning it off.** Re-run the installer with `--no-lan`, or set `AGENT_TRACKER_ADDR=127.0.0.1:7788` in `~/.config/agent-tracker/env` and restart the service. A host firewall can narrow it further, for example to your LAN.
 
 Anyone who signs in can do everything the dashboard can: answer Claude prompts, start sessions in approved roots and, if allowed, change Shortcut, GitHub and Notion. Use a strong password.
@@ -511,6 +511,7 @@ Tokens stored in plain text by earlier versions are sealed automatically at star
 - **Remote hosts** are reached only over SSH, which encrypts and authenticates the traffic. Host keys are checked and forwarding is disabled. The remote node runs a fixed set of operations, and the host can restrict it further with a forced command and `--roots`. SSH targets entered in the browser are validated against a strict character set, so they cannot inject ssh options or shell syntax.
 - **Peers** use mutual TLS 1.3 with both certificates pinned. The peer listener is off by default. It is the only thing that may bind a non-loopback address, and it serves only the peer API to allowed fingerprints. Peers are read-only unless granted control, and the owning instance re-checks every action.
 - **Audit log.** Session starts, decisions, link changes, hook installs, secret updates and provider changes are recorded in the database `audit` table. Entries are kept for 30 days.
+- **Old history** is pruned once a day: sessions with no live evidence and no update for 30 days (with their requests and transcript), and tickets, PRs and records the provider dropped more than 30 days ago. Links you made or rejected are kept.
 
 ## Performance
 

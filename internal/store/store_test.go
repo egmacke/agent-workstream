@@ -75,3 +75,56 @@ func TestRetireOnFullSync(t *testing.T) {
 		t.Fatalf("full sync should retire missing: %d", len(items))
 	}
 }
+
+func TestPrune(t *testing.T) {
+	st, _ := Open(filepath.Join(t.TempDir(), "t.db"))
+	defer st.Close()
+	_ = st.SaveSession(core.Session{ID: "local:h:old"})
+	_ = st.SaveSession(core.Session{ID: "local:h:live", Live: true})
+	_ = st.SaveSession(core.Session{ID: "local:h:new"})
+	_ = st.SaveRequest(core.Request{ID: "r1", SessionID: "local:h:old", State: "denied"})
+	st.AppendTranscript("local:h:old", "user", "hi")
+	st.AppendTranscript("local:h:new", "user", "hi")
+	old := time.Now().Add(-40 * 24 * time.Hour).UnixMilli()
+	_, _ = st.DB.Exec(`UPDATE sessions SET updated=? WHERE id IN ('local:h:old','local:h:live')`, old)
+
+	a := core.Item{ID: "github:w:pr:1", Kind: core.KindPR}
+	b := core.Item{ID: "github:w:pr:2", Kind: core.KindPR}
+	_ = st.ApplySnapshot("w", "github", core.Snapshot{Full: true, Kinds: []string{core.KindPR}, Items: []core.Item{a, b}})
+	_ = st.ApplySnapshot("w", "github", core.Snapshot{Full: true, Kinds: []string{core.KindPR}, Items: []core.Item{a}})
+	_, _ = st.DB.Exec(`UPDATE items SET synced_at=?`, old)
+	_ = st.SetManualLink("w", core.Link{Src: b.ID, Dst: "local:h:old", Kind: core.LinkSession}, core.OriginManual)
+	_ = st.ReplaceDerivedLinks("w", []core.Link{{Src: a.ID, Dst: b.ID, Kind: core.LinkStackedOn, Origin: core.OriginReference}})
+
+	if _, err := st.Prune(time.Now().Add(-30 * 24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Session("local:h:old"); ok {
+		t.Error("old ended session kept")
+	}
+	if _, ok := st.Session("local:h:live"); !ok {
+		t.Error("live session pruned")
+	}
+	if _, ok := st.Session("local:h:new"); !ok {
+		t.Error("recent session pruned")
+	}
+	if _, ok := st.Request("r1"); ok {
+		t.Error("request of a pruned session kept")
+	}
+	if tr, _ := st.Transcript("local:h:old", 0, 10); len(tr) != 0 {
+		t.Error("transcript of a pruned session kept")
+	}
+	if tr, _ := st.Transcript("local:h:new", 0, 10); len(tr) != 1 {
+		t.Error("transcript of a recent session pruned")
+	}
+	if _, ok := st.Item(b.ID); ok {
+		t.Error("old retired item kept")
+	}
+	if _, ok := st.Item(a.ID); !ok {
+		t.Error("current item pruned")
+	}
+	links, _ := st.Links("w")
+	if len(links) != 1 || links[0].Origin != core.OriginManual {
+		t.Errorf("links after prune: %+v", links)
+	}
+}

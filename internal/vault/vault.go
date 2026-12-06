@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/zalando/go-keyring"
 )
@@ -127,9 +128,6 @@ func (k *keyringVault) Open(name, stored string) (string, error) {
 		}
 		return v, nil
 	case strings.HasPrefix(stored, cipherPrefix):
-		if err := k.file.load(); err != nil {
-			return "", err
-		}
 		return k.file.Open(name, stored)
 	case stored == "":
 		return "", nil
@@ -150,25 +148,35 @@ func (k *keyringVault) Delete(name, stored string) error {
 
 type fileVault struct {
 	path string
+	mu   sync.Mutex // guards aead, loaded on first use
 	aead cipher.AEAD
 }
 
 func newFileVault(path string) (*fileVault, error) {
 	f := &fileVault{path: path}
-	if err := f.load(); err != nil {
+	if _, err := f.cipher(); err != nil {
 		return nil, err
 	}
 	return f, nil
 }
 
+// cipher returns the AEAD, loading the key file on first use.
+func (f *fileVault) cipher() (cipher.AEAD, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.aead == nil {
+		if err := f.load(); err != nil {
+			return nil, err
+		}
+	}
+	return f.aead, nil
+}
+
 func (f *fileVault) Backend() string { return "encrypted in the database; key in " + f.path }
 
 // load reads (or creates) the 32-byte key file and refuses a key that
-// other users can read.
+// other users can read. Callers hold f.mu.
 func (f *fileVault) load() error {
-	if f.aead != nil {
-		return nil
-	}
 	key, err := os.ReadFile(f.path)
 	if errors.Is(err, os.ErrNotExist) {
 		key = make([]byte, 32)
@@ -199,12 +207,16 @@ func (f *fileVault) load() error {
 }
 
 func (f *fileVault) Seal(name, secret string) (string, error) {
-	nonce := make([]byte, f.aead.NonceSize())
+	aead, err := f.cipher()
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
 	// The name is authenticated, so a ciphertext cannot be moved to another slot.
-	ct := f.aead.Seal(nonce, nonce, []byte(secret), []byte(name))
+	ct := aead.Seal(nonce, nonce, []byte(secret), []byte(name))
 	return cipherPrefix + base64.StdEncoding.EncodeToString(ct), nil
 }
 
@@ -218,11 +230,15 @@ func (f *fileVault) Open(name, stored string) (string, error) {
 	if !strings.HasPrefix(stored, cipherPrefix) {
 		return stored, ErrLegacy
 	}
+	aead, err := f.cipher()
+	if err != nil {
+		return "", err
+	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, cipherPrefix))
-	if err != nil || len(raw) < f.aead.NonceSize() {
+	if err != nil || len(raw) < aead.NonceSize() {
 		return "", errors.New("corrupt sealed secret")
 	}
-	pt, err := f.aead.Open(nil, raw[:f.aead.NonceSize()], raw[f.aead.NonceSize():], []byte(name))
+	pt, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(name))
 	if err != nil {
 		return "", errors.New("cannot decrypt secret (wrong key file?)")
 	}

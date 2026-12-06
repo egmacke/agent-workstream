@@ -34,7 +34,7 @@ var ErrUnauthorized = errors.New("unauthorized: check token and scopes")
 type HTTP struct {
 	Client     *http.Client
 	MaxRetries int
-	// Sleep is replaceable in tests.
+	// Sleep is replaceable in tests; nil waits on a timer that ctx cancels.
 	Sleep func(time.Duration)
 }
 
@@ -42,7 +42,6 @@ func NewHTTP() *HTTP {
 	return &HTTP{
 		Client:     &http.Client{Timeout: 20 * time.Second},
 		MaxRetries: 4,
-		Sleep:      time.Sleep,
 	}
 }
 
@@ -66,7 +65,9 @@ func (h *HTTP) Do(ctx context.Context, mk func() (*http.Request, error), out any
 				return nil, ctx.Err()
 			}
 			lastErr = err
-			h.backoff(ctx, attempt, 0)
+			if err := h.backoff(ctx, attempt, 0); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
@@ -78,7 +79,9 @@ func (h *HTTP) Do(ctx context.Context, mk func() (*http.Request, error), out any
 			return resp.Header, fmt.Errorf("%w (HTTP 403: %s)", ErrUnauthorized, snippet(body))
 		case resp.StatusCode == 429 || (resp.StatusCode == 403 && isRateLimited(resp)) || resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet(body))
-			h.backoff(ctx, attempt, retryAfter(resp))
+			if err := h.backoff(ctx, attempt, retryAfter(resp)); err != nil {
+				return resp.Header, err
+			}
 			continue
 		case resp.StatusCode >= 400:
 			return resp.Header, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet(body))
@@ -93,7 +96,8 @@ func (h *HTTP) Do(ctx context.Context, mk func() (*http.Request, error), out any
 	return nil, fmt.Errorf("giving up after retries: %w", lastErr)
 }
 
-func (h *HTTP) backoff(ctx context.Context, attempt int, hint time.Duration) {
+// backoff waits before a retry; it returns ctx's error if ctx ends first.
+func (h *HTTP) backoff(ctx context.Context, attempt int, hint time.Duration) error {
 	d := hint
 	if d <= 0 {
 		d = time.Duration(500*(1<<attempt)) * time.Millisecond
@@ -103,9 +107,20 @@ func (h *HTTP) backoff(ctx context.Context, attempt int, hint time.Duration) {
 		d = 60 * time.Second
 	}
 	if ctx.Err() != nil {
-		return
+		return ctx.Err()
 	}
-	h.Sleep(d)
+	if h.Sleep != nil {
+		h.Sleep(d)
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func isRateLimited(resp *http.Response) bool {

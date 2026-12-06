@@ -225,7 +225,7 @@ func (s *Store) Workstreams(ws string) ([]core.Workstream, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []core.Workstream
+	out := []core.Workstream{}
 	for rows.Next() {
 		var c string
 		if err := rows.Scan(&c); err != nil {
@@ -717,6 +717,46 @@ func (s *Store) DeleteSession(id string) {
 // PruneSessions removes non-live sessions not updated since cutoff.
 func (s *Store) PruneSessions(cutoff time.Time) {
 	_, _ = s.DB.Exec(`DELETE FROM sessions WHERE updated < ?`, ms(cutoff))
+}
+
+// Prune drops history older than cutoff so the database does not grow
+// without bound: sessions without live evidence that nothing has updated
+// since (with their requests and transcript), and records a provider
+// retired that no sync has seen since (with their queue entries). Their
+// derived links go too; links the user made or rejected are kept.
+// It returns the number of rows removed.
+func (s *Store) Prune(cutoff time.Time) (int64, error) {
+	const oldSessions = `SELECT id FROM sessions WHERE updated < ?1 AND COALESCE(json_extract(data,'$.live'),0) = 0`
+	const oldItems = `SELECT id FROM items WHERE retired = 1 AND synced_at < ?1`
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var n int64
+	for _, q := range []string{
+		`DELETE FROM requests WHERE session IN (` + oldSessions + `)`,
+		`DELETE FROM transcript WHERE session IN (` + oldSessions + `)`,
+		`DELETE FROM links WHERE origin NOT IN ('manual','rejected') AND (src IN (` + oldSessions + `) OR dst IN (` + oldSessions + `))`,
+		`DELETE FROM sessions WHERE id IN (` + oldSessions + `)`,
+		`DELETE FROM queue WHERE item_id IN (` + oldItems + `)`,
+		`DELETE FROM links WHERE origin NOT IN ('manual','rejected') AND (src IN (` + oldItems + `) OR dst IN (` + oldItems + `))`,
+		`DELETE FROM items WHERE id IN (` + oldItems + `)`,
+	} {
+		r, err := tx.Exec(q, ms(cutoff))
+		if err != nil {
+			return n, err
+		}
+		c, _ := r.RowsAffected()
+		n += c
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		s.Bump()
+	}
+	return n, nil
 }
 
 // ---- requests ----

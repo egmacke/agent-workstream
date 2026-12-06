@@ -10,7 +10,10 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egmacke/agent-tracker/internal/app"
 	"github.com/egmacke/agent-tracker/internal/claude"
@@ -137,7 +140,7 @@ func TestLANListener(t *testing.T) {
 	if r := do("POST", "/api/select", strings.Replace(base, "https", "http", 1), `{}`, api); r.StatusCode != 403 {
 		t.Fatalf("write with an http origin: %d", r.StatusCode)
 	}
-	for _, p := range []string{"/hooks/claude", "/api/web-password"} {
+	for _, p := range []string{"/hooks/claude", "/api/web-password", "/api/peer-grants", "/api/peer-grants/delete"} {
 		if r := do("POST", p, base, `{"password":"another long password"}`, map[string]string{"X-Agent-Tracker": "1", "X-Agent-Tracker-Token": "secret-token"}); r.StatusCode != 403 {
 			t.Fatalf("%s over the network: %d", p, r.StatusCode)
 		}
@@ -147,6 +150,23 @@ func TestLANListener(t *testing.T) {
 	req.Host = "evil.example:" + strings.Split(s.LAN.Addr, ":")[1]
 	if resp, err := cl.Do(req); err != nil || resp.StatusCode != 421 {
 		t.Fatalf("foreign host: %v", err)
+	}
+	// A password set from the CLI (straight into the database) while the
+	// service runs signs browsers out, and later saves do not revive them.
+	if err := SetWebPassword(st, "another long password"); err != nil {
+		t.Fatal(err)
+	}
+	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 401 {
+		t.Fatalf("session survived a CLI password change: %d", r.StatusCode)
+	}
+	if r := do("POST", "/login", base, "password="+url.QueryEscape("another long password"), form); r.StatusCode != 303 {
+		t.Fatalf("login with the new password: %d", r.StatusCode)
+	}
+	if strings.Count(st.Setting("web.sessions"), "expires") != 1 {
+		t.Fatalf("old sessions written back: %s", st.Setting("web.sessions"))
+	}
+	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 200 {
+		t.Fatalf("signed in again: %d", r.StatusCode)
 	}
 	// Signing out ends the session.
 	if r := do("POST", "/logout", base, `{}`, api); r.StatusCode != 200 {
@@ -159,7 +179,26 @@ func TestLANListener(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		do("POST", "/login", base, "password=nope", form)
 	}
-	if r := do("POST", "/login", base, "password="+url.QueryEscape("correct horse battery"), form); r.StatusCode != 401 {
+	if r := do("POST", "/login", base, "password="+url.QueryEscape("another long password"), form); r.StatusCode != 429 {
 		t.Fatalf("throttled login: %d", r.StatusCode)
+	}
+
+	// Parallel attempts cannot outrun the throttle: the attempt is counted
+	// before the (slow) password check.
+	s.lan.fails, s.lan.allFails = map[string][]time.Time{}, nil
+	var wg sync.WaitGroup
+	var wrong atomic.Int32
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if do("POST", "/login", base, "password=nope", form).StatusCode == 401 {
+				wrong.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := wrong.Load(); n > 5 {
+		t.Fatalf("%d parallel guesses were checked; want at most 5", n)
 	}
 }

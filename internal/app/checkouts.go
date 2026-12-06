@@ -96,9 +96,16 @@ func insideRoots(env core.Environment, p string) bool {
 }
 
 // SetCheckouts validates and saves the list, replacing the previous one.
+// Entries already saved (same environment and path) are kept as they are,
+// so one whose directory has gone or whose environment is disabled does not
+// block every later save; ListCheckouts shows them as missing.
 func (a *App) SetCheckouts(list []Checkout) error {
 	if len(list) > maxCheckouts {
 		return fmt.Errorf("at most %d checkouts", maxCheckouts)
+	}
+	saved := map[string]bool{}
+	for _, c := range a.Checkouts() {
+		saved[c.Env+"\x00"+c.Path] = true
 	}
 	seen := map[string]bool{}
 	out := make([]Checkout, 0, len(list))
@@ -108,6 +115,13 @@ func (a *App) SetCheckouts(list []Checkout) error {
 		c.Repo = strings.TrimSpace(c.Repo)
 		if len(c.Path) > 1024 || len(c.Label) > 200 || len(c.Repo) > 200 {
 			return errors.New("checkout field too long")
+		}
+		if k := c.Env + "\x00" + c.Path; saved[k] {
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, c)
+			}
+			continue
 		}
 		env, ok := a.envByID(c.Env)
 		if !ok {

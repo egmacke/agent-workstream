@@ -72,3 +72,24 @@ func TestKeyringVault(t *testing.T) {
 		t.Fatalf("auto falls back to file: %v", err)
 	}
 }
+
+// The keyring backend loads the file key lazily; concurrent first uses
+// must not race (run with -race).
+func TestFileKeyLazyLoadConcurrent(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "secret.key")
+	f, err := newFileVault(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, _ := f.Seal("n", "s")
+	k := &keyringVault{file: &fileVault{path: key}}
+	done := make(chan string)
+	for range 8 {
+		go func() { v, _ := k.Open("n", sealed); done <- v }()
+	}
+	for range 8 {
+		if v := <-done; v != "s" {
+			t.Fatalf("open = %q", v)
+		}
+	}
+}

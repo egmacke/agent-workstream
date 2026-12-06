@@ -192,3 +192,23 @@ func TestShortcutRefreshReauth(t *testing.T) {
 		t.Fatalf("want ErrReauth, got %v", err)
 	}
 }
+
+// A provider outage is not a revoked grant: the tokens are kept.
+func TestRefreshOutageIsTransient(t *testing.T) {
+	for _, h := range []http.HandlerFunc{
+		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) },
+		func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>maintenance</html>")) },
+	} {
+		srv := httptest.NewServer(h)
+		c := NewClient()
+		c.GitHubBase, c.ShortcutBase = srv.URL, srv.URL
+		tok := Token{ClientID: "x", Access: "a", Refresh: "r"}
+		if _, err := c.RefreshGitHub(context.Background(), tok); err == nil || errors.Is(err, ErrReauth) {
+			t.Errorf("github: want a transient error, got %v", err)
+		}
+		if _, err := c.RefreshShortcut(context.Background(), tok); err == nil || errors.Is(err, ErrReauth) {
+			t.Errorf("shortcut: want a transient error, got %v", err)
+		}
+		srv.Close()
+	}
+}

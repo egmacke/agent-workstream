@@ -117,6 +117,23 @@ func TestCheckouts(t *testing.T) {
 	if len(saved) != 4 || saved[3].Path != "/srv/code/synap" {
 		t.Fatalf("saved %+v", saved)
 	}
+	// A saved checkout whose directory has gone does not block later saves;
+	// a new one in a missing directory is still refused.
+	gone := filepath.Join(root, "gone")
+	_ = os.MkdirAll(gone, 0o755)
+	if err := a.SetCheckouts(append(saved, Checkout{Env: "here", Path: gone})); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(gone)
+	if err := a.SetCheckouts(a.Checkouts()); err != nil {
+		t.Fatalf("stale saved checkout blocks saving: %v", err)
+	}
+	if err := a.SetCheckouts(append(saved, Checkout{Env: "here", Path: filepath.Join(root, "missing")})); err == nil {
+		t.Error("new missing directory accepted")
+	}
+	if err := a.SetCheckouts(saved); err != nil {
+		t.Fatal(err)
+	}
 
 	l := a.ListCheckouts(story.ID)
 	if l.Checkouts[0].Path != wt || l.Suggested != "here\x00"+wt {

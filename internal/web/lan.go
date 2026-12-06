@@ -61,7 +61,24 @@ type webSession struct {
 	Expires time.Time `json:"expires"`
 	Created time.Time `json:"created"`
 	From    string    `json:"from"`
+	// Gen fingerprints the password the session signed in with (pwGen):
+	// a new password, even one set by the CLI while the service runs,
+	// ends every older session.
+	Gen string `json:"gen"`
 }
+
+// pwGen fingerprints a stored password hash ("" when none is set).
+func pwGen(stored string) string {
+	if stored == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(stored))
+	return hex.EncodeToString(h[:8])
+}
+
+// maxPasswordChecks bounds concurrent PBKDF2 checks, so parallel sign-in
+// attempts can neither outrun the throttle nor peg the CPU.
+const maxPasswordChecks = 2
 
 type lanAuth struct {
 	st *store.Store
@@ -69,8 +86,9 @@ type lanAuth struct {
 	// sessions are keyed by the SHA-256 of the cookie value, so the
 	// database does not hold usable cookies.
 	sessions map[string]webSession
-	fails    map[string][]time.Time // client IP -> recent failed logins
+	fails    map[string][]time.Time // client IP -> recent failed (or in-flight) logins
 	allFails []time.Time
+	checks   chan struct{} // semaphore of maxPasswordChecks
 	addrs    struct {
 		at  time.Time
 		set map[string]bool
@@ -78,15 +96,27 @@ type lanAuth struct {
 }
 
 func newLANAuth(st *store.Store) *lanAuth {
-	a := &lanAuth{st: st, sessions: map[string]webSession{}, fails: map[string][]time.Time{}}
+	a := &lanAuth{st: st, sessions: map[string]webSession{}, fails: map[string][]time.Time{}, checks: make(chan struct{}, maxPasswordChecks)}
 	_ = json.Unmarshal([]byte(st.Setting("web.sessions")), &a.sessions)
+	// Sessions saved before Gen existed belong to the current password
+	// (setting one clears the saved sessions).
+	gen := pwGen(st.Setting("web.password"))
+	for k, v := range a.sessions {
+		if v.Gen == "" {
+			v.Gen = gen
+			a.sessions[k] = v
+		}
+	}
 	return a
 }
 
+// saveLocked drops expired sessions and those of an older password, then
+// writes the rest. Callers hold a.mu.
 func (a *lanAuth) saveLocked() {
 	now := time.Now()
+	gen := pwGen(a.st.Setting("web.password"))
 	for k, v := range a.sessions {
-		if now.After(v.Expires) {
+		if now.After(v.Expires) || v.Gen != gen {
 			delete(a.sessions, k)
 		}
 	}
@@ -104,10 +134,13 @@ func (a *lanAuth) valid(r *http.Request) bool {
 	if err != nil || len(c.Value) < 40 {
 		return false
 	}
+	// Read on every request (one indexed row), so a password set by the
+	// CLI takes effect at once.
+	gen := pwGen(a.st.Setting("web.password"))
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s, ok := a.sessions[tokenKey(c.Value)]
-	return ok && time.Now().Before(s.Expires)
+	return ok && gen != "" && s.Gen == gen && time.Now().Before(s.Expires)
 }
 
 // HashPassword returns a PBKDF2-SHA256 hash string for storage.
@@ -141,13 +174,18 @@ func checkPassword(stored, pw string) bool {
 	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// SetWebPassword stores a new password and signs every browser out.
+// SetWebPassword stores a new password and signs every browser out
+// (sessions of the old password stop being valid; see webSession.Gen).
 func SetWebPassword(st *store.Store, pw string) error {
 	h, err := HashPassword(pw)
 	if err != nil {
 		return err
 	}
-	if err := st.SetSetting("web.password", h); err != nil {
+	return storeWebPassword(st, h)
+}
+
+func storeWebPassword(st *store.Store, hash string) error {
+	if err := st.SetSetting("web.password", hash); err != nil {
 		return err
 	}
 	_ = st.SetSetting("web.sessions", "{}")
@@ -155,25 +193,39 @@ func SetWebPassword(st *store.Store, pw string) error {
 	return nil
 }
 
-// throttled reports whether a client must wait before trying again:
-// 5 failures per address or 30 overall in 15 minutes.
-func (a *lanAuth) throttled(ip string) bool {
+// reserve counts a sign-in attempt as failed before the password is
+// checked, so parallel attempts cannot all pass the throttle: 5 per
+// address or 30 overall in 15 minutes. It returns false when the client
+// must wait; release undoes the reservation after a correct password.
+func (a *lanAuth) reserve(ip string) (at time.Time, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	cut := time.Now().Add(-15 * time.Minute)
+	now := time.Now()
+	cut := now.Add(-15 * time.Minute)
 	keep := func(ts []time.Time) []time.Time {
 		return slices.DeleteFunc(ts, func(t time.Time) bool { return t.Before(cut) })
 	}
 	a.fails[ip] = keep(a.fails[ip])
 	a.allFails = keep(a.allFails)
-	return len(a.fails[ip]) >= 5 || len(a.allFails) >= 30
+	if len(a.fails[ip]) >= 5 || len(a.allFails) >= 30 {
+		return now, false
+	}
+	a.fails[ip] = append(a.fails[ip], now)
+	a.allFails = append(a.allFails, now)
+	return now, true
 }
 
-func (a *lanAuth) failed(ip string) {
+func (a *lanAuth) release(ip string, at time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.fails[ip] = append(a.fails[ip], time.Now())
-	a.allFails = append(a.allFails, time.Now())
+	drop := func(ts []time.Time) []time.Time {
+		if i := slices.Index(ts, at); i >= 0 {
+			return slices.Delete(ts, i, i+1)
+		}
+		return ts
+	}
+	a.fails[ip] = drop(a.fails[ip])
+	a.allFails = drop(a.allFails)
 }
 
 // localAddr reports whether host is an address of this machine (Host
@@ -254,7 +306,7 @@ func (s *Server) LANHandler() http.Handler {
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		switch {
-		case r.URL.Path == "/hooks/claude" || r.URL.Path == "/api/web-password":
+		case r.URL.Path == "/hooks/claude" || r.URL.Path == "/api/web-password" || strings.HasPrefix(r.URL.Path, "/api/peer-grants"):
 			http.Error(w, "only on the loopback address", http.StatusForbidden)
 			return
 		case r.URL.Path == "/login":
@@ -303,38 +355,54 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPost && stored != "" {
 		ip := clientIP(r)
+		status := http.StatusUnauthorized
 		// Same-origin only (no login CSRF).
-		switch {
-		case !s.sameOrigin(r):
+		if !s.sameOrigin(r) {
 			data.Error = "Sign-in refused: cross-site request."
-		case s.lan.throttled(ip):
-			data.Error = "Too many attempts. Try again in 15 minutes."
-			s.App.Log.Warn("network sign-in throttled", "from", ip)
-		default:
-			r.Body = http.MaxBytesReader(w, r.Body, 4096)
-			pw := r.PostFormValue("password")
-			if checkPassword(stored, pw) {
-				tok := make([]byte, 32)
-				_, _ = rand.Read(tok)
-				v := base64.RawURLEncoding.EncodeToString(tok)
-				s.lan.mu.Lock()
-				s.lan.sessions[tokenKey(v)] = webSession{Created: time.Now(), Expires: time.Now().Add(sessionLifetime), From: ip}
-				s.lan.saveLocked()
-				s.lan.mu.Unlock()
-				http.SetCookie(w, &http.Cookie{Name: cookieName, Value: v, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
-					MaxAge: int(sessionLifetime.Seconds())})
-				s.App.Store.Audit("web.login", "from "+ip)
-				http.Redirect(w, r, "/", http.StatusSeeOther)
-				return
-			}
-			s.lan.failed(ip)
-			s.App.Store.Audit("web.login.failed", "from "+ip)
-			data.Error = "Wrong password."
+		} else if s.tryLogin(w, r, ip, stored, &data.Error, &status) {
+			return
 		}
-		w.WriteHeader(http.StatusUnauthorized)
+		w.WriteHeader(status)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = loginPage.Execute(w, data)
+}
+
+// tryLogin checks the posted password and, if it is right, starts a
+// session and redirects (returning true). Otherwise it sets msg and status.
+func (s *Server) tryLogin(w http.ResponseWriter, r *http.Request, ip, stored string, msg *string, status *int) bool {
+	select {
+	case s.lan.checks <- struct{}{}:
+		defer func() { <-s.lan.checks }()
+	default:
+		*msg, *status = "Busy checking other sign-ins. Try again in a moment.", http.StatusTooManyRequests
+		return false
+	}
+	at, ok := s.lan.reserve(ip)
+	if !ok {
+		*msg, *status = "Too many attempts. Try again in 15 minutes.", http.StatusTooManyRequests
+		s.App.Log.Warn("network sign-in throttled", "from", ip)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if !checkPassword(stored, r.PostFormValue("password")) {
+		s.App.Store.Audit("web.login.failed", "from "+ip)
+		*msg = "Wrong password."
+		return false
+	}
+	s.lan.release(ip, at)
+	tok := make([]byte, 32)
+	_, _ = rand.Read(tok)
+	v := base64.RawURLEncoding.EncodeToString(tok)
+	s.lan.mu.Lock()
+	s.lan.sessions[tokenKey(v)] = webSession{Created: time.Now(), Expires: time.Now().Add(sessionLifetime), From: ip, Gen: pwGen(stored)}
+	s.lan.saveLocked()
+	s.lan.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: v, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		MaxAge: int(sessionLifetime.Seconds())})
+	s.App.Store.Audit("web.login", "from "+ip)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+	return true
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -362,14 +430,24 @@ func (s *Server) setWebPassword(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := SetWebPassword(s.App.Store, b.Password); err != nil {
+	h, err := HashPassword(b.Password)
+	if err != nil {
 		fail(w, err)
 		return
 	}
-	if s.lan != nil {
-		s.lan.mu.Lock()
-		s.lan.sessions = map[string]webSession{}
-		s.lan.mu.Unlock()
+	// Store and reset under lan.mu (hashing above stays outside it), so a
+	// sign-in finishing meanwhile cannot write old sessions back.
+	err = func() error {
+		if s.lan != nil {
+			s.lan.mu.Lock()
+			defer s.lan.mu.Unlock()
+			s.lan.sessions = map[string]webSession{}
+		}
+		return storeWebPassword(s.App.Store, h)
+	}()
+	if err != nil {
+		fail(w, err)
+		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

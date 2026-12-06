@@ -285,7 +285,7 @@ func (g *GitHub) prDetail(ctx context.Context, token, repoPath, full string, pr 
 	}
 
 	var reviews []ghReview
-	if _, err := g.get(ctx, token, prPath+"/reviews?per_page=100", &reviews); err != nil && fatal(ctx, err) {
+	if err := ghPages(ctx, g, token, prPath+"/reviews?per_page=100", func(p []ghReview) { reviews = append(reviews, p...) }); err != nil && fatal(ctx, err) {
 		return d, err
 	}
 	d.Reviews = latestReviews(reviews)
@@ -300,17 +300,20 @@ func (g *GitHub) prDetail(ctx context.Context, token, repoPath, full string, pr 
 	}
 	shaPath := repoPath + "/commits/" + url.PathEscape(det.Head.SHA)
 
-	var runs struct {
-		CheckRuns []struct {
-			Name       string `json:"name"`
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-		} `json:"check_runs"`
+	type checkRun struct {
+		Name       string `json:"name"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
 	}
-	if _, err := g.get(ctx, token, shaPath+"/check-runs?per_page=100", &runs); err != nil && fatal(ctx, err) {
+	var runs []checkRun
+	if err := ghPages(ctx, g, token, shaPath+"/check-runs?per_page=100", func(p struct {
+		CheckRuns []checkRun `json:"check_runs"`
+	}) {
+		runs = append(runs, p.CheckRuns...)
+	}); err != nil && fatal(ctx, err) {
 		return d, err
 	}
-	for _, r := range runs.CheckRuns {
+	for _, r := range runs {
 		d.Checks.Total++
 		switch {
 		case r.Status != "completed":
@@ -383,6 +386,25 @@ func reviewDecision(reviews []core.Review) string {
 		return "APPROVED"
 	}
 	return "REVIEW_REQUIRED"
+}
+
+// githubMaxPages caps how many pages ghPages follows for one list.
+const githubMaxPages = 10
+
+// ghPages GETs path and follows its Link rel="next" pages (at most
+// githubMaxPages), handing each decoded page to add. Pages read before an
+// error are kept.
+func ghPages[T any](ctx context.Context, g *GitHub, token, path string, add func(T)) error {
+	for n := 0; path != "" && n < githubMaxPages; n++ {
+		var page T
+		hdr, err := g.get(ctx, token, path, &page)
+		if err != nil {
+			return err
+		}
+		add(page)
+		path = linkNext(hdr.Get("Link"))
+	}
+	return nil
 }
 
 // linkNext extracts the rel="next" URL from a GitHub Link header.

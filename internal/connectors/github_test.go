@@ -44,10 +44,16 @@ func githubRoutes(t *testing.T, base func() string) map[string]http.HandlerFunc 
 		"GET /repos/acme/web/pulls/2/reviews": jsonResp(`[
 			{"user":{"login":"me"},"state":"APPROVED","submitted_at":"2026-11-21T01:00:00Z"},
 			{"user":{"login":"me"},"state":"CHANGES_REQUESTED","submitted_at":"2026-11-21T02:00:00Z"}]`),
-		"GET /repos/acme/web/commits/aaa/check-runs": jsonResp(`{"total_count":3,"check_runs":[
-			{"name":"build","status":"completed","conclusion":"success"},
-			{"name":"lint","status":"completed","conclusion":"failure"},
-			{"name":"e2e","status":"in_progress","conclusion":null}]}`),
+		"GET /repos/acme/web/commits/aaa/check-runs": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" { // later pages count too
+				jsonResp(`{"total_count":3,"check_runs":[{"name":"e2e","status":"in_progress","conclusion":null}]}`)(w, r)
+				return
+			}
+			w.Header().Set("Link", `<`+base()+`/repos/acme/web/commits/aaa/check-runs?per_page=100&page=2>; rel="next"`)
+			jsonResp(`{"total_count":3,"check_runs":[
+				{"name":"build","status":"completed","conclusion":"success"},
+				{"name":"lint","status":"completed","conclusion":"failure"}]}`)(w, r)
+		},
 		"GET /repos/acme/web/commits/aaa/status":     jsonResp(`{"state":"failure","statuses":[{"context":"ci/legacy","state":"error"}]}`),
 		"GET /repos/acme/web/commits/bbb/check-runs": jsonResp(`{"total_count":0,"check_runs":[]}`),
 		// bbb/status missing -> 404, must not fail the sync.
