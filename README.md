@@ -160,6 +160,20 @@ Ticket detail shows:
 - Related sessions.
 - Suggested links that you can accept or reject.
 
+### Remote Control
+
+[Remote Control](https://code.claude.com/docs/en/remote-control) lets you continue a Claude session from claude.ai/code or the Claude app. The session panel connects a session to it:
+
+- When the session's Remote Control link is known, a **Remote Control ↗** link sits in the panel header. The dashboard learns the link from the hooks (the `X-Remote-Control-Session` header), or you paste it.
+- Otherwise, **Connect via Remote Control** lists the steps for that kind of session:
+  - **A terminal session that is running:** type `/remote-control` (or `/rc`) in its terminal.
+  - **A background session:** run `claude attach <name>`, then type `/remote-control`.
+  - **A session that is not running:** run the `claude --resume <id> --remote-control <name>` command shown. Over SSH, the command includes the `ssh -t` prefix.
+  - **A session the dashboard is driving:** end dashboard control first, then resume it with the command shown. Two programs never write to one conversation.
+- Paste a `https://claude.ai/code/…` link (or the bare session id) to attach it to the session. Only claude.ai/code links are accepted. A link from the hooks takes priority over a pasted one.
+
+The dashboard does not speak the Remote Control protocol and never starts a Remote Control session itself. Remote Control needs a claude.ai login; API keys do not work. To turn it on for every new session, use **Enable Remote Control for all sessions** in Claude's `/config`.
+
 ### Status labels
 
 Every status has a text label as well as a colour. Records are labelled as follows:

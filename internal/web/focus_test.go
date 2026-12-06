@@ -24,6 +24,9 @@ func TestFocusRoutes(t *testing.T) {
 		{"read workenvs", "GET", "/api/workenvs", "", "", nil, 200},
 		{"remove unknown workenv", "POST", "/api/workenvs", origin, `{"action":"remove","env":"local","path":"/etc"}`, ok, 400},
 		{"workenvs cross origin", "POST", "/api/workenvs", "http://evil.example", `{"action":"dismiss"}`, ok, 403},
+		{"rc link unknown session", "POST", "/api/sessions/remote-control", origin, `{"id":"nope","link":"session_01abcdef"}`, ok, 400},
+		{"rc link cross origin", "POST", "/api/sessions/remote-control", "http://evil.example", `{"id":"nope","link":""}`, ok, 403},
+		{"rc link no header", "POST", "/api/sessions/remote-control", origin, `{"id":"nope","link":""}`, nil, 403},
 		{"discover unknown env", "POST", "/api/checkouts/discover", origin, `{"env":"nope"}`, ok, 400},
 	}
 	for _, c := range cases {

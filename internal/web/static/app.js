@@ -507,6 +507,8 @@ async function refreshSession(full = false) {
   const oldScroll = $('#console');
   const atBottom = !oldScroll || oldScroll.scrollTop + oldScroll.clientHeight >= oldScroll.scrollHeight - 20;
   const prevT = full ? '' : ($('#transcript')?.innerHTML || '');
+  const rcDraft = $('#rc-link')?.value || '';
+  const rcFocus = document.activeElement?.id === 'rc-link';
   $('#drawer-title').textContent = s.name || s.session_id || s.id;
   const pending = d.requests.filter((r) => r.state === 'pending');
   const done = d.requests.filter((r) => r.state !== 'pending').slice(0, 8);
@@ -522,8 +524,11 @@ async function refreshSession(full = false) {
       <button class="small" data-link="${esc(JSON.stringify({ src: l.id, dst: s.id, kind: 'session', origin: 'rejected' }))}" title="Unlink (kept across syncs)">unlink</button></li>`).join('');
   const refs = (s.linked_to || []).map((l) => `<button class="small" data-item="${esc(l.id)}" title="${esc(l.title)}">${esc(l.ref)}</button>`).join(' ');
   const where = [s.repo, s.branch && '⎇ ' + s.branch].filter(Boolean).join(' ') || s.cwd;
+  const rc = d.remote_control || {};
+  const rcURL = safeURL(rc.url) ? rc.url : '';
   $('#drawer-body').innerHTML = `
-    <div class="sd-head">${sessionStatus(s)}${s.waiting_for ? ` <span>${esc(s.waiting_for)}</span>` : ''} <span class="mono faint sd-where" title="${esc(s.cwd)}">${esc(where || '')}</span> ${refs}</div>
+    <div class="sd-head">${sessionStatus(s)}${s.waiting_for ? ` <span>${esc(s.waiting_for)}</span>` : ''} <span class="mono faint sd-where" title="${esc(s.cwd)}">${esc(where || '')}</span> ${refs}${rcURL ? ` <a class="rc-open" href="${esc(rcURL)}" target="_blank" rel="noopener noreferrer" title="Continue this session in claude.ai/code or the Claude app">Remote Control ↗</a>` : ''}</div>
+    ${rcPanel(rc, rcURL, ctl)}
     <details class="sd-more" id="sd-more" ${S.sessionDetailsOpen ? 'open' : ''}><summary>Details</summary>
     <dl class="kv"><dt>Status</dt><dd>${sessionStatus(s)} ${basis(s.confidence)} <span class="faint">observed ${esc(ago(s.observed_at))} via ${esc(s.status_source || '?')}${s.raw_status ? ` (raw: ${esc(s.raw_status)})` : ''}</span></dd>
       <dt>Kind</dt><dd class="mono">${esc(s.kind)} · ${esc(s.provider)}</dd>
@@ -550,10 +555,16 @@ async function refreshSession(full = false) {
         <button class="btn primary small" data-act="send">Send</button>${busy ? '<button class="small" data-act="interrupt">Interrupt</button>' : ''}</div>
       <div class="con-hint faint">Enter to send · Shift+Enter for a new line · ↑ for earlier messages · Ctrl+C to interrupt</div>`
       : `<div class="unsupported"><strong>Not controllable from the dashboard.</strong> ${esc(s.control_reason || '')}
-        ${safeURL(s.handoff_url) ? `<br><a href="${esc(s.handoff_url)}" target="_blank" rel="noopener noreferrer">Open in Remote Control ↗</a>` : ''}
         ${s.handoff_cmd ? `<br>Terminal handoff: <code>${esc(s.handoff_cmd)}</code> <button class="small" data-copy="${esc(s.handoff_cmd)}">copy</button>` : ''}
         ${s.session_id && !s.live && s.provider !== 'demo' ? `<br><button class="small" data-resume="${esc(s.session_id)}" data-cwd="${esc(s.cwd)}">Resume here (dashboard control)…</button>` : ''}</div>`}`;
   $('#sd-more').ontoggle = (e) => { S.sessionDetailsOpen = e.target.open; };
+  $('#sd-rc') && ($('#sd-rc').ontoggle = (e) => { S.rcOpen = e.target.open; });
+  const rl = $('#rc-link');
+  if (rl) {
+    rl.value = rcDraft;
+    if (rcFocus) rl.focus();
+    rl.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveRemoteControl(); } };
+  }
   $('#we-open') && ($('#we-open').onclick = () => openCleanup(s.id));
   const t = $('#console');
   if (t && atBottom) t.scrollTop = t.scrollHeight;
@@ -564,6 +575,32 @@ async function refreshSession(full = false) {
     c2.oninput = () => growInput(c2);
     if (hadFocus) { c2.focus(); c2.setSelectionRange(caret[0], caret[1]); }
   }
+}
+
+// rcPanel says how to reach the session from Remote Control (claude.ai/code
+// or the Claude app). Collapsed: one line until it is needed.
+function rcPanel(rc, url, ctl) {
+  if (!url && !(rc.steps || []).length && !rc.can_paste) return '';
+  const steps = (rc.steps || []).map((st) => `<li>${esc(st.text)}${st.cmd ? `<div class="rc-cmd"><code>${esc(st.cmd)}</code> <button class="small" type="button" data-copy="${esc(st.cmd)}">copy</button></div>` : ''}${st.act === 'end_control' && ctl ? ` <button class="small" type="button" data-act="close">End dashboard control</button>` : ''}</li>`).join('');
+  const body = url
+    ? `<p>Linked${rc.source === 'pasted' ? ' by you' : ' automatically (hooks)'}: <a class="mono" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a> <button class="small" type="button" data-copy="${esc(url)}">copy</button>${rc.source === 'pasted' ? ' <button class="small" type="button" id="rc-clear">Remove</button>' : ''}</p>`
+    : `${steps ? `<ol class="rc-steps">${steps}</ol>` : ''}
+      <p class="faint">The link appears here by itself on the session's next event when the dashboard hooks are installed. Remote Control needs a claude.ai login; API keys do not work. To have it on for every new session, turn on "Enable Remote Control for all sessions" in Claude's /config.</p>`;
+  const paste = rc.can_paste ? `<div class="line rc-paste"><label class="sr" for="rc-link">Remote Control link</label><input id="rc-link" type="text" class="mono" placeholder="${url ? 'Replace with another link' : 'Or paste the link: https://claude.ai/code/…'}" autocomplete="off" spellcheck="false"> <button class="small" type="button" id="rc-save">Save</button></div>` : '';
+  return `<details class="sd-rc" id="sd-rc" ${S.rcOpen ? 'open' : ''}><summary>${url ? 'Remote Control link' : 'Connect via Remote Control'}</summary>${body}${paste}</details>`;
+}
+
+async function saveRemoteControl(link) {
+  const id = S.drawer?.id;
+  if (!id) return;
+  const v = link ?? ($('#rc-link')?.value || '').trim();
+  if (link === undefined && !v) { toast('Paste a https://claude.ai/code/… link first', true); return; }
+  try {
+    await api('/api/sessions/remote-control', { id, link: v });
+    if ($('#rc-link')) $('#rc-link').value = '';
+    toast(v ? 'Remote Control link saved' : 'Remote Control link removed');
+    refreshSession(true);
+  } catch (e) { toast(e.message, true); }
 }
 
 const CON_PS = { user: '›', subagent: '↳', tool: '·', request: '?', result: '■', error: '!' };
@@ -1342,6 +1379,8 @@ document.addEventListener('click', async (e) => {
   if (dec) { decide(dec); return; }
   const link = t.closest('[data-link]');
   if (link) { try { await api('/api/links', JSON.parse(link.dataset.link)); toast('Saved'); await loadOverview(); S.drawer?.type === 'item' ? openItem(S.drawer.id, false) : refreshSession(true); } catch (er) { toast(er.message, true); } return; }
+  if (t.closest('#rc-save')) { saveRemoteControl(); return; }
+  if (t.closest('#rc-clear')) { saveRemoteControl(''); return; }
   const copy = t.closest('[data-copy]');
   if (copy) { navigator.clipboard?.writeText(copy.dataset.copy).then(() => toast('Copied')); return; }
   const start = t.closest('[data-start]');

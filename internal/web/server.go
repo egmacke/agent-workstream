@@ -149,6 +149,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/sessions/send", s.sessionSend)
 	post("/api/sessions/interrupt", s.sessionInterrupt)
 	post("/api/sessions/close", s.sessionClose)
+	post("/api/sessions/remote-control", s.sessionRemoteControl)
 	post("/api/sessions/decide", s.sessionDecide)
 	post("/api/sessions/clear-content", s.clearContent)
 	post("/api/sessions/resume-pending", s.sessionResumePending)
@@ -824,6 +825,22 @@ func (s *Server) sessionClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// sessionRemoteControl attaches a pasted Remote Control link to a session
+// (an empty link removes it).
+func (s *Server) sessionRemoteControl(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID, Link string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	u, err := s.App.SetRemoteControl(b.ID, b.Link)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]string{"url": u})
 }
 
 func (s *Server) sessionDecide(w http.ResponseWriter, r *http.Request) {

@@ -193,6 +193,7 @@ func (a *App) load(wsID, streamID string) (*dataset, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.applyRCLinks(sessions)
 	for i := range sessions {
 		a.Claude.Decorate(&sessions[i], d.now)
 		d.sessByID[sessions[i].ID] = sessions[i]

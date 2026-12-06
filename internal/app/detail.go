@@ -126,6 +126,8 @@ type SessionDetail struct {
 	Row        SessionRow              `json:"row"`
 	Requests   []core.Request          `json:"requests"`
 	Transcript []store.TranscriptEntry `json:"transcript"`
+	// RemoteControl says how to reach the session from claude.ai/code.
+	RemoteControl *RemoteControl `json:"remote_control,omitempty"`
 }
 
 func (a *App) SessionDetail(id string, after int64) (*SessionDetail, error) {
@@ -160,6 +162,7 @@ func (a *App) SessionDetail(id string, after int64) (*SessionDetail, error) {
 	if det.Transcript == nil {
 		det.Transcript = []store.TranscriptEntry{}
 	}
+	det.RemoteControl = a.remoteControl(det.Row.Session)
 	return det, nil
 }
 
@@ -184,6 +187,7 @@ func (a *App) peerDetail(s core.Session, reqs []core.Request, tx []store.Transcr
 	if det.Requests == nil {
 		det.Requests = []core.Request{}
 	}
+	det.RemoteControl = a.remoteControl(s)
 	return det, nil
 }
 

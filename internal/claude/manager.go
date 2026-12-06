@@ -749,7 +749,7 @@ func (m *Manager) applyControlInfo(s *core.Session, env core.Environment) {
 	case s.Kind == "background":
 		s.Controllable = false
 		s.ControlReason = "Owned by a Claude background process; the dashboard does not open a second writer."
-		s.HandoffCmd = sshPrefix(env) + "claude attach " + firstNonEmpty(s.Name, s.SessionID)
+		s.HandoffCmd = SSHPrefix(env) + "claude attach " + firstNonEmpty(s.Name, s.SessionID)
 	case s.Kind == "interactive":
 		s.Controllable = false
 		s.ControlReason = "Owned by an interactive terminal; answer there or via Remote Control."
@@ -768,8 +768,8 @@ func (m *Manager) applyControlInfo(s *core.Session, env core.Environment) {
 	}
 }
 
-// sshPrefix is the terminal command prefix that reaches an SSH environment.
-func sshPrefix(env core.Environment) string {
+// SSHPrefix is the terminal command prefix that reaches an SSH environment.
+func SSHPrefix(env core.Environment) string {
 	if env.Kind != "ssh" || env.SSH == nil {
 		return ""
 	}
