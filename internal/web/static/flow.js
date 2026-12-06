@@ -69,12 +69,19 @@ export async function openConstellation(id, sel = '') {
 }
 
 async function loadConstellation(focus) {
+  const id = F.cid, seq = (F.seq = (F.seq || 0) + 1);
+  let d;
   try {
-    F.cdata = await C.api('/api/constellation?id=' + encodeURIComponent(F.cid));
+    d = await C.api('/api/constellation?id=' + encodeURIComponent(id));
   } catch (e) {
+    if (seq !== F.seq) return;
+    // A background refresh keeps the map on screen.
+    if (!focus && F.cdata && F.cdataId === id) { C.toast('Could not refresh this epic: ' + e.message, true); return; }
     $('#const-view').innerHTML = `<p class="empty">Could not load this epic: ${esc(e.message)} <button type="button" class="small" data-back>Back to the overview</button></p>`;
     return;
   }
+  if (seq !== F.seq) return; // a newer load is on its way
+  F.cdata = d; F.cdataId = id;
   const ids = new Set([F.cdata.root.id, ...F.cdata.nodes.map((n) => n.id)]);
   if (!ids.has(F.csel)) F.csel = F.cdata.root.id;
   F.layout = layoutConst(F.cdata);

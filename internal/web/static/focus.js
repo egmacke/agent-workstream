@@ -55,12 +55,19 @@ export function initFocus(ctx) {
 }
 
 export async function refreshFocus() {
+  const ws = C.ws(), seq = (X.seq = (X.seq || 0) + 1);
+  let d;
   try {
-    X.data = await C.api('/api/focus?ws=' + encodeURIComponent(C.ws()) + (X.unassigned ? '&unassigned=1' : ''));
+    d = await C.api('/api/focus?ws=' + encodeURIComponent(ws) + (X.unassigned ? '&unassigned=1' : ''));
   } catch (e) {
-    $('#focus-view').innerHTML = `<p class="empty">Could not load your focus: ${esc(e.message)}</p>`;
+    if (seq !== X.seq) return;
+    // A background refresh of what is already shown keeps it and says so.
+    if (X.data && X.ws === ws && $('#focus-view').childElementCount) C.toast('Could not refresh your focus: ' + e.message, true);
+    else $('#focus-view').innerHTML = `<p class="empty">Could not load your focus: ${esc(e.message)}</p>`;
     return;
   }
+  if (seq !== X.seq) return; // a newer request (e.g. another workspace) is on its way
+  X.data = d; X.ws = ws;
   if (X.epic && !X.data.epics.some((e) => e.id === X.epic)) X.epic = '';
   render();
 }

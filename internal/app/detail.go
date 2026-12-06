@@ -204,7 +204,7 @@ type SearchHit struct {
 func (a *App) Search(q, ws string, limit int) []SearchHit {
 	q = strings.TrimSpace(q)
 	if q == "" {
-		return nil
+		return []SearchHit{}
 	}
 	like := "%" + strings.NewReplacer("%", `\%`, "_", `\_`).Replace(q) + "%"
 	sqlq := `SELECT id, kind, ref, title, state, workspace FROM items WHERE retired=0 AND (title LIKE ? ESCAPE '\' OR ref LIKE ? ESCAPE '\' OR native_id LIKE ? ESCAPE '\' OR data LIKE ? ESCAPE '\')`
@@ -215,7 +215,7 @@ func (a *App) Search(q, ws string, limit int) []SearchHit {
 	}
 	sqlq += ` ORDER BY CASE WHEN ref LIKE ? ESCAPE '\' THEN 0 ELSE 1 END, state_type='done', updated_at DESC LIMIT ?`
 	args = append(args, like, limit)
-	var out []SearchHit
+	out := []SearchHit{}
 	rows, err := a.Store.DB.Query(sqlq, args...)
 	if err == nil {
 		for rows.Next() {

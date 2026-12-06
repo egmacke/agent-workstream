@@ -917,7 +917,7 @@ func (a *App) syncRows(d *dataset, wsID string) []SyncRow {
 	for _, s := range statuses {
 		byKey[s.Workspace+"/"+s.Source] = s
 	}
-	var out []SyncRow
+	out := []SyncRow{}
 	ids := make([]string, 0, len(d.wss))
 	for id := range d.wss {
 		if wsID == AllWorkspaces || id == wsID {

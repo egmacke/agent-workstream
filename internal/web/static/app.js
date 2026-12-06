@@ -83,7 +83,7 @@ async function boot() {
   renderSwitcher();
   initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws, toast, openItem, openSession, openNewSession, openCleanup, syncInfo, syncNow, showView: (v, o) => showView(v, o) });
   await loadOverview();
-  const ep = location.hash.match(/^#epic=(.+)$/);
+  const ep = location.hash.match(/^#epic=([^&]+)/);
   await showView(ep ? 'const' : currentView(), ep ? { id: decodeURIComponent(ep[1]) } : {});
   S.flowReady = true;
   connectEvents();
@@ -97,7 +97,7 @@ async function boot() {
 function renderSwitcher() {
   const tabs = [{ id: 'all', name: 'All' }, ...S.boot.workspaces];
   $('#ws-tabs').innerHTML = tabs.map((w, i) => `<button role="tab" data-ws="${esc(w.id)}" aria-selected="${w.id === S.ws}" title="${esc(w.name)} (${i})">${esc(w.name)}${i < 10 ? `<kbd>${i}</kbd>` : ''}</button>`).join('');
-  const streams = S.boot.workstreams.filter((s) => S.ws === 'all' || s.workspace === S.ws);
+  const streams = (S.boot.workstreams || []).filter((s) => S.ws === 'all' || s.workspace === S.ws);
   if (S.stream && !streams.some((s) => s.id === S.stream)) S.stream = '';
   $('#stream-select').innerHTML = `<option value="">All workstreams</option>` + streams.map((s) => `<option value="${esc(s.id)}" ${s.id === S.stream ? 'selected' : ''}>${esc(s.name)}${S.ws === 'all' ? ' · ' + esc(wsName(s.workspace)) : ''}</option>`).join('');
 }
@@ -112,15 +112,17 @@ async function selectWorkspace(id, stream = '') {
 async function loadOverview() {
   const q = new URLSearchParams({ ws: S.ws, stream: S.stream });
   const t0 = performance.now();
+  const seq = (loadOverview.seq = (loadOverview.seq || 0) + 1);
   try {
     const ov = await api('/api/overview?' + q);
+    if (seq !== loadOverview.seq) return; // a newer request (e.g. another workspace) is on its way
     S.ov = ov;
     S.lastVersion = ov.version;
     render();
     if (S.flowReady) refreshFlowView();
     document.body.dataset.loadMs = Math.round(performance.now() - t0);
   } catch (e) {
-    banner('Could not load overview: ' + e.message);
+    if (seq === loadOverview.seq) banner('Could not load overview: ' + e.message);
   }
 }
 
@@ -175,9 +177,9 @@ document.addEventListener('click', (e) => {
 // ---------------------------------------------------------------- render
 function render() {
   const ov = S.ov;
-  renderSync(ov.sync);
+  renderSync(ov.sync || []);
   renderAgentsMenu();
-  const failing = ov.sync.filter((s) => s.enabled && s.error);
+  const failing = (ov.sync || []).filter((s) => s.enabled && s.error);
   banner(failing.length ? `Showing cached data. ${failing.map((s) => `${wsName(s.workspace)}/${s.source}: ${s.error}`).join(' · ')}` : (ov.truncated || []).join(' · '));
 }
 
@@ -214,6 +216,8 @@ function sessionRow(s, child = false) {
       <span class="faint">${esc(s.host)}${s.env ? '/' + esc(s.env) : ''} · ${esc(s.env_reachable)}</span>
       ${s.controllable ? '<span class="st ok hollow">controllable</span>' : ''}${time(s.last_activity || s.observed_at)}${basis(s.confidence)}</span></div>`;
 }
+const storyRow = (r) => `<div class="row" tabindex="0" data-key="${esc('item:' + r.id)}" data-item="${esc(r.id)}">
+    <span class="ref">${esc(r.ref)}</span><span class="title">${esc(r.title)}</span><span class="right">${stateBadge(r.state_type, r.state)}</span></div>`;
 const shortPath = (p) => (p || '').replace(/^\/home\/[^/]+/, '~');
 
 // ---------------------------------------------------------------- drawer
@@ -225,7 +229,14 @@ async function openItem(id, push = true) {
     if (S.drawer?.id !== id) return;
     renderItem(d);
   } catch (e) { $('#drawer-body').innerHTML = `<p class="empty">${esc(e.message)}</p>`; }
-  if (push) history.replaceState(null, '', '#item=' + encodeURIComponent(id));
+  if (push) setHash('item=' + encodeURIComponent(id));
+}
+
+// The URL names the open panel; with an epic map showing it keeps #epic= too.
+function setHash(h) {
+  const ep = currentView() === 'const' && location.hash.match(/^#epic=[^&]+/);
+  const v = ep ? ep[0] + (h ? '&' + h : '') : h ? '#' + h : '';
+  history.replaceState(null, '', v || location.pathname);
 }
 
 function showDrawer(title) {
@@ -240,7 +251,7 @@ function closeDrawer() {
   $('#drawer').hidden = true;
   document.body.classList.remove('drawer-open');
   S.drawer = null;
-  history.replaceState(null, '', location.pathname);
+  setHash('');
   if (showDrawer.prev && document.contains(showDrawer.prev)) showDrawer.prev.focus();
 }
 
@@ -262,7 +273,7 @@ function renderItem(d) {
       <button class="small" data-link="${esc(JSON.stringify({ src: l.src, dst: l.dst, kind: l.kind, origin: 'rejected' }))}">Reject</button></div></div>`).join('');
   const manual = (d.links || []).filter((l) => l.origin === 'manual' || l.origin === 'rejected').map((l) => `<li><span class="mono">${esc(l.kind)}</span> ${esc(l.other.ref)} ${esc(l.other.title)} <span class="basis">${esc(l.origin)}</span>
       <button class="small" data-link="${esc(JSON.stringify({ src: l.src, dst: l.dst, kind: l.kind, origin: '' }))}">Remove</button></li>`).join('');
-  const startBtn = it.kind === 'story' ? `<button class="small" data-start="${esc(it.id)}">Start Claude session for this ticket…</button>` : '';
+  const startBtn = it.kind === 'story' ? `<button class="small" data-start="${esc(it.id)}" data-ref="${esc(r.ref)}" data-title="${esc(r.title)}">Start Claude session for this ticket…</button>` : '';
   $('#drawer-body').innerHTML = `
     <div class="next-action ${n.code === 'blocked' ? 'blocked' : ''}"><div class="line"><strong>Next: ${esc(n.label)}</strong> ${who(n.actor)} ${basis(n.basis)}</div>
       <div class="faint">${esc(n.evidence || '')}</div>${safeURL(n.url) ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''}</div>
@@ -281,7 +292,7 @@ function renderItem(d) {
     ${(r.mapped || []).length ? `<h3>Mapped records</h3><ul>${refs(r.mapped)}</ul>` : ''}
     ${(d.notes || []).length ? `<h3>Linked notes</h3><ul>${refs(d.notes)}</ul>` : ''}
     ${(d.related || []).length ? `<h3>Related</h3><ul>${refs(d.related)}</ul>` : ''}
-    ${(d.stories || []).length ? `<h3>Stories (${d.stories.length})</h3><div class="list">${d.stories.slice(0, 100).map(ticketRow).join('')}</div>` : ''}
+    ${(d.stories || []).length ? `<h3>Stories (${d.stories.length})</h3><div class="list">${d.stories.slice(0, 100).map(storyRow).join('')}</div>` : ''}
     ${sugg ? `<h3>Suggested links</h3>${sugg}` : ''}
     <h3>Agent sessions</h3><div class="list">${sessions}</div>${startBtn}
     ${manual ? `<h3>Your link decisions</h3><ul>${manual}</ul>` : ''}
@@ -473,7 +484,7 @@ async function linkItem(src) {
   const kind = $('#link-kind').value, q = $('#link-item-target').value.trim();
   if (!q) return;
   const want = { pr: ['pr'], note: ['project'], relates: ['story', 'epic', 'project'], project: ['project', 'epic'] }[kind];
-  const hits = (await api(`/api/search?q=${encodeURIComponent(q)}&ws=all`).catch(() => [])).filter((h) => want.includes(h.type) && h.id !== src);
+  const hits = ((await api(`/api/search?q=${encodeURIComponent(q)}&ws=all`).catch(() => [])) || []).filter((h) => want.includes(h.type) && h.id !== src);
   const hit = hits.find((h) => h.ref.toLowerCase() === q.toLowerCase() || h.title.toLowerCase() === q.toLowerCase()) || (hits.length === 1 ? hits[0] : null);
   if (!hit) { toast(hits.length ? `Ambiguous: ${hits.slice(0, 5).map((h) => h.title).join(' · ')}` : 'No matching record', true); return; }
   try {
@@ -489,23 +500,34 @@ async function openSession(id, push = true) {
   S.transcriptAfter = 0;
   showDrawer('Loading…');
   await refreshSession(true);
-  if (push) history.replaceState(null, '', '#session=' + encodeURIComponent(id));
+  if (push) setHash('session=' + encodeURIComponent(id));
 }
 
 async function refreshSession(full = false) {
   const id = S.drawer?.id;
   if (!id) return;
   let d;
-  try { d = await api(`/api/session?id=${encodeURIComponent(id)}&after=${full ? 0 : S.transcriptAfter}`); } catch (e) { $('#drawer-body').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  try { d = await api(`/api/session?id=${encodeURIComponent(id)}&after=${full ? 0 : S.transcriptAfter}`); } catch (e) {
+    if (S.drawer?.id !== id) return;
+    // Already showing this session: keep it (and anything typed) and say so.
+    if ($('#console')?.dataset.sid === id) toast('Could not refresh the session: ' + e.message, true);
+    else $('#drawer-body').innerHTML = `<p class="empty">${esc(e.message)}</p>`;
+    return;
+  }
   if (S.drawer?.id !== id) return;
   const s = d.row;
-  if (s.id !== id) { S.drawer.id = s.id; history.replaceState(null, '', '#session=' + encodeURIComponent(s.id)); }
+  if (s.id !== id) { S.drawer.id = s.id; setHash('session=' + encodeURIComponent(s.id)); }
   const composer = $('#composer-text');
   const draft = composer ? composer.value : '';
   const hadFocus = composer && document.activeElement === composer;
   const caret = composer ? [composer.selectionStart, composer.selectionEnd] : null;
   const oldScroll = $('#console');
-  const atBottom = !oldScroll || oldScroll.scrollTop + oldScroll.clientHeight >= oldScroll.scrollHeight - 20;
+  const same = oldScroll?.dataset.sid === id || oldScroll?.dataset.sid === s.id;
+  const atBottom = !same || oldScroll.scrollTop + oldScroll.clientHeight >= oldScroll.scrollHeight - 20;
+  const oldTop = oldScroll?.scrollTop || 0;
+  // Half-answered requests (choices, "Other" text, deny reasons) survive the rebuild.
+  const pend = new Map(same ? $$('.con-pending input').map((i) => [pendKey(i), CHECK.test(i.type) ? i.checked : i.value]) : []);
+  const pendFocus = same && document.activeElement?.closest?.('.con-pending') ? pendKey(document.activeElement) : '';
   const prevT = full ? '' : ($('#transcript')?.innerHTML || '');
   const rcDraft = $('#rc-link')?.value || '';
   const rcFocus = document.activeElement?.id === 'rc-link';
@@ -545,7 +567,7 @@ async function refreshSession(full = false) {
     ${(s.children || []).length ? `<h3>Subagents</h3><div class="list">${s.children.map((c) => sessionRow(c, true)).join('')}</div>` : ''}
     </details>
     ${(S.weList || []).some((w) => w.session_id === s.id) ? `<div class="we-card"><strong>This session left ${S.weList.filter((w) => w.session_id === s.id).length === 1 ? 'a worktree' : 'worktrees'} behind.</strong> Keep for reuse, or clean up? <button class="btn small primary" type="button" id="we-open">Keep or clean up…</button></div>` : ''}
-    <div class="console" id="console" aria-label="Agent console">
+    <div class="console" id="console" data-sid="${esc(s.id)}" aria-label="Agent console">
       <div id="transcript" aria-live="off">${prevT}${tx}</div>
       ${!prevT && !tx ? (s.last_output ? consoleLine({ kind: 'assistant', text: s.last_output }) : '<div class="t faint">No output captured for this session.</div>') : ''}
       ${busy ? '<div class="con-live"><span class="con-cursor"></span> working…</div>' : ''}
@@ -567,7 +589,12 @@ async function refreshSession(full = false) {
   }
   $('#we-open') && ($('#we-open').onclick = () => openCleanup(s.id));
   const t = $('#console');
-  if (t && atBottom) t.scrollTop = t.scrollHeight;
+  if (t) t.scrollTop = atBottom ? t.scrollHeight : oldTop;
+  $$('.con-pending input').forEach((i) => {
+    const k = pendKey(i);
+    if (pend.has(k)) CHECK.test(i.type) ? (i.checked = pend.get(k)) : (i.value = pend.get(k));
+    if (k === pendFocus) i.focus();
+  });
   const c2 = $('#composer-text');
   if (c2) {
     c2.value = draft;
@@ -576,6 +603,9 @@ async function refreshSession(full = false) {
     if (hadFocus) { c2.focus(); c2.setSelectionRange(caret[0], caret[1]); }
   }
 }
+
+const CHECK = /^(radio|checkbox)$/;
+const pendKey = (i) => [i.type, i.name, i.dataset.req, i.dataset.other, i.dataset.reason, CHECK.test(i.type) ? i.value : ''].join('\0');
 
 // rcPanel says how to reach the session from Remote Control (claude.ai/code
 // or the Claude app). Collapsed: one line until it is needed.
@@ -697,8 +727,10 @@ let searchTimer;
 async function doSearch() {
   const q = $('#search').value.trim();
   const box = $('#search-results');
+  const seq = (doSearch.seq = (doSearch.seq || 0) + 1);
   if (!q) { box.hidden = true; $('#search').setAttribute('aria-expanded', 'false'); return; }
-  const hits = await api(`/api/search?q=${encodeURIComponent(q)}&ws=${encodeURIComponent(S.ws)}`).catch(() => []);
+  const hits = (await api(`/api/search?q=${encodeURIComponent(q)}&ws=${encodeURIComponent(S.ws)}`).catch(() => [])) || [];
+  if (seq !== doSearch.seq) return; // a newer query is on its way
   S.searchSel = hits.length ? 0 : -1;
   box.innerHTML = hits.length ? hits.map((h, i) => `<div role="option" id="sr-${i}" aria-selected="${i === 0}" data-${h.type === 'session' ? 'session' : 'item'}="${esc(h.id)}">
       <span class="kind-icon">${kindIcon[h.type] || '·'}</span><span class="ref">${esc(h.ref)}</span><span>${esc(h.title)}</span><span class="faint">${esc(h.state)}${S.ws === 'all' ? ' · ' + esc(wsName(h.workspace)) : ''}</span></div>`).join('')
@@ -721,7 +753,7 @@ function connectEvents() {
   if (S.es || document.hidden) return;
   const es = new EventSource('/api/events');
   S.es = es;
-  es.addEventListener('changed', (e) => {
+  const onChange = (e) => {
     if (Number(e.data) === S.lastVersion) return;
     clearTimeout(S.refetchTimer);
     S.refetchTimer = setTimeout(() => {
@@ -729,13 +761,16 @@ function connectEvents() {
       if (S.drawer?.type === 'session') refreshSession(false);
       checkWorkEnvs();
     }, 250);
-  });
+  };
+  es.addEventListener('changed', onChange);
+  es.addEventListener('hello', onChange); // reconnects: catch up on what changed meanwhile
   es.onerror = () => { if (es.readyState === EventSource.CLOSED) { S.es = null; setTimeout(connectEvents, 5000); } };
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { S.es?.close(); S.es = null; return; }
   connectEvents();
   loadOverview();
+  if (S.drawer?.type === 'session') refreshSession(false);
   // Coming back to the tab: refresh Shortcut and GitHub if the data is over 2 minutes old.
   const si = syncInfo();
   if (!si.running && (!si.at || Date.now() - new Date(si.at) > 120000)) syncNow(true);
@@ -784,7 +819,13 @@ async function openSettings(tab = 'workspaces') {
   renderSettingsTab(tab);
 }
 
+// again redraws a settings tab after an await, unless you moved to another tab or closed the dialog.
+function again(tab) { if (S.settingsTab === tab && !$('#modal').hidden && $('#settings-body')) renderSettingsTab(tab); }
+// guard makes a click handler report failures instead of failing silently.
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+
 async function renderSettingsTab(tab) {
+  S.settingsTab = tab;
   $$('#modal [data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
   const el = $('#settings-body');
   if (tab === 'workspaces') {
@@ -842,26 +883,26 @@ async function renderSettingsTab(tab) {
           ${w.demo ? `<button class="btn" type="button" id="ws-demo-fail" title="Simulate an unauthorised GitHub connector">Toggle simulated GitHub failure</button>` : ''}</div>
       </form>`;
     $('#ws-setup').onclick = () => openSetup(w.id && !w.demo ? w.id : '');
-    $('#ws-pick').onchange = (e) => { S.settingsWS = e.target.value; renderSettingsTab('workspaces'); };
+    $('#ws-pick').onchange = (e) => { S.settingsWS = e.target.value; again('workspaces'); };
     $('#ws-form').onsubmit = (e) => { e.preventDefault(); saveWorkspace(w); };
-    $('#ws-sync') && ($('#ws-sync').onclick = () => api('/api/sync', { workspace: w.id }).then(() => toast('Sync started')));
-    $('#ws-delete') && ($('#ws-delete').onclick = async () => {
+    $('#ws-sync') && ($('#ws-sync').onclick = () => api('/api/sync', { workspace: w.id }).then(() => toast('Sync started')).catch((e) => toast(e.message, true)));
+    $('#ws-delete') && ($('#ws-delete').onclick = guard(async () => {
       if (!confirm(`Delete workspace “${w.name}” and its cached data, queue order and links? This cannot be undone.`)) return;
-      await api('/api/workspaces/delete', { id: w.id }); S.settingsWS = ''; await reboot(); renderSettingsTab('workspaces');
-    });
-    $('#ws-demo-fail') && ($('#ws-demo-fail').onclick = async () => {
+      await api('/api/workspaces/delete', { id: w.id }); S.settingsWS = ''; await reboot(); again('workspaces');
+    }));
+    $('#ws-demo-fail') && ($('#ws-demo-fail').onclick = guard(async () => {
       S.demoFail = !S.demoFail;
       await api('/api/demo/fail', { workspace: w.id, provider: 'github', fail: S.demoFail });
       toast(S.demoFail ? 'GitHub now fails as unauthorised; cached data stays visible' : 'GitHub failure cleared');
-    });
+    }));
   } else if (tab === 'checkouts') {
     renderCheckouts(el);
   } else if (tab === 'workstreams') {
-    const streams = S.boot.workstreams;
+    const streams = S.boot.workstreams || [];
     el.innerHTML = `<p class="faint">A workstream filters a workspace by Shortcut epic ids, labels, repositories, worktree paths or explicit items. Linked PRs, stories and projects follow.</p>
       ${streams.map((s) => streamForm(s)).join('')}<h3>New workstream</h3>${streamForm({ id: '', workspace: S.boot.workspaces[0]?.id || '', name: '' })}`;
     $$('.stream-form').forEach((f) => { f.onsubmit = (e) => { e.preventDefault(); saveStream(f); }; });
-    $$('[data-del-stream]').forEach((b) => { b.onclick = async () => { await api('/api/workstreams/delete', { id: b.dataset.delStream }); await reboot(); renderSettingsTab('workstreams'); }; });
+    $$('[data-del-stream]').forEach((b) => { b.onclick = guard(async () => { await api('/api/workstreams/delete', { id: b.dataset.delStream }); await reboot(); again('workstreams'); }); });
   } else if (tab === 'claude') {
     const c = S.boot.capabilities || {};
     const h = S.boot.hooks || {};
@@ -878,14 +919,14 @@ async function renderSettingsTab(tab) {
       <h3>Capability matrix</h3>
       <table class="matrix"><thead><tr><th>Session type</th><th>Discovery</th><th>Live status</th><th>Read</th><th>Control</th><th>Browser handoff</th><th>Via</th></tr></thead>
       <tbody>${(c.matrix || []).map((m) => `<tr><th scope="row">${esc(m.type)}</th><td>${esc(m.discovery)}</td><td>${esc(m.status)}</td><td>${esc(m.read)}</td><td>${esc(m.control)}</td><td>${esc(m.handoff)}</td><td>${esc(m.via)}${m.notes ? `<br><span class="faint">${esc(m.notes)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`;
-    $('#cl-rescan').onclick = async () => { await api('/api/claude/refresh', {}); await reboot(); renderSettingsTab('claude'); };
-    $('#cl-hooks').onclick = async () => {
+    $('#cl-rescan').onclick = guard(async () => { await api('/api/claude/refresh', {}); await reboot(); again('claude'); });
+    $('#cl-hooks').onclick = guard(async () => {
       if (!confirm('Add agent-tracker http hooks to your Claude user settings (~/.claude/settings.json)? A backup is written first.')) return;
       try { const r = await api('/api/hooks/install', {}); toast('Hooks installed in ' + r.path); } catch (e) { toast(e.message, true); }
-      await reboot(); renderSettingsTab('claude');
-    };
-    $('#cl-unhooks') && ($('#cl-unhooks').onclick = async () => { await api('/api/hooks/uninstall', {}); await reboot(); renderSettingsTab('claude'); });
-    $('#cl-clear').onclick = async () => { if (!confirm('Delete cached transcripts, last outputs and decided request inputs?')) return; await api('/api/sessions/clear-content', {}); toast('Cleared cached session content'); };
+      await reboot(); again('claude');
+    });
+    $('#cl-unhooks') && ($('#cl-unhooks').onclick = guard(async () => { await api('/api/hooks/uninstall', {}); await reboot(); again('claude'); }));
+    $('#cl-clear').onclick = guard(async () => { if (!confirm('Delete cached transcripts, last outputs and decided request inputs?')) return; await api('/api/sessions/clear-content', {}); toast('Cleared cached session content'); });
   } else if (tab === 'remote') {
     renderRemoteTab(el);
   } else if (tab === 'network') {
@@ -903,10 +944,12 @@ async function renderSettingsTab(tab) {
     $('#net-pw') && ($('#net-pw').onsubmit = async (e) => {
       e.preventDefault();
       if ($('#net-pw1').value !== $('#net-pw2').value) { toast('The passwords differ', true); return; }
-      try { await api('/api/web-password', { password: $('#net-pw1').value }); toast('Password set'); await reboot(); renderSettingsTab('network'); } catch (err) { toast(err.message, true); }
+      try { await api('/api/web-password', { password: $('#net-pw1').value }); toast('Password set'); await reboot(); again('network'); } catch (err) { toast(err.message, true); }
     });
   } else if (tab === 'diag') {
-    const d = await api('/api/diagnostics');
+    let d;
+    try { d = await api('/api/diagnostics'); } catch (e) { d = { error: e.message }; }
+    if (S.settingsTab !== tab) return;
     el.innerHTML = `<pre class="mono">${esc(JSON.stringify(d, null, 2))}</pre>`;
   } else if (tab === 'keys') {
     el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['j / k', 'Move selection in a list'],
@@ -929,7 +972,8 @@ function checkoutLine(c, o = {}) {
 
 async function renderCheckouts(el, found) {
   let list;
-  try { list = (await api('/api/checkouts')).checkouts || []; } catch (e) { el.textContent = e.message; return; }
+  try { list = (await api('/api/checkouts')).checkouts || []; } catch (e) { if (S.settingsTab === 'checkouts') el.textContent = e.message; return; }
+  if (S.settingsTab !== 'checkouts') return;
   const envs = localEnvs();
   const have = new Set(list.map((c) => c.env + '\0' + c.path));
   const fresh = (found || []).filter((c) => !have.has(c.env + '\0' + c.path));
@@ -1062,23 +1106,23 @@ function renderRemoteTab(el) {
       toast('Saved. Connecting…');
       S.editEnv = '';
       await reboot();
-      renderSettingsTab('remote');
+      again('remote');
     } catch (err) { toast(err.message, true); }
   };
-  $('#env-cancel') && ($('#env-cancel').onclick = () => { S.editEnv = ''; renderSettingsTab('remote'); });
-  $$('[data-env-edit]', el).forEach((b) => { b.onclick = () => { S.editEnv = b.dataset.envEdit; renderSettingsTab('remote'); }; });
+  $('#env-cancel') && ($('#env-cancel').onclick = () => { S.editEnv = ''; again('remote'); });
+  $$('[data-env-edit]', el).forEach((b) => { b.onclick = () => { S.editEnv = b.dataset.envEdit; again('remote'); }; });
   $$('[data-env-del]', el).forEach((b) => {
     b.onclick = async (ev) => {
       ev.stopPropagation();
       if (!confirm(`Remove SSH host “${b.dataset.envDel}”? Sessions the dashboard started there are stopped.`)) return;
-      try { await api('/api/environments/delete', { workspace: b.dataset.envWs, id: b.dataset.envDel }); await reboot(); renderSettingsTab('remote'); } catch (err) { toast(err.message, true); }
+      try { await api('/api/environments/delete', { workspace: b.dataset.envWs, id: b.dataset.envDel }); await reboot(); again('remote'); } catch (err) { toast(err.message, true); }
     };
   });
   $$('[data-env-test]', el).forEach((b) => {
     b.onclick = async () => {
       b.disabled = true; b.textContent = 'Connecting…';
       try { const r = await api('/api/environments/test', { id: b.dataset.envTest }); toast('Connected to ' + (r.status.host || r.status.target)); } catch (err) { toast(err.message, true); }
-      await reboot(); renderSettingsTab('remote');
+      await reboot(); again('remote');
     };
   });
   $$('[data-env-install]', el).forEach((b) => {
@@ -1088,7 +1132,7 @@ function renderRemoteTab(el) {
         const r = await api('/api/environments/install', { id: b.dataset.envInstall });
         toast(r.result.warning ? 'Installed, with a warning: ' + r.result.warning : (r.result.changed ? 'agent-tracker installed on the host' : 'The host is up to date'), !!r.result.warning);
       } catch (err) { toast(err.message, true); }
-      await reboot(); renderSettingsTab('remote');
+      await reboot(); again('remote');
     };
   });
   $$('[data-env-hooks]', el).forEach((b) => {
@@ -1103,7 +1147,8 @@ function renderRemoteTab(el) {
 
 async function renderPeers(el) {
   let p;
-  try { p = await api('/api/peers'); } catch (err) { el.innerHTML = `<p class="faint">${esc(err.message)}</p>`; return; }
+  try { p = await api('/api/peers'); } catch (err) { if (el.isConnected) el.innerHTML = `<p class="faint">${esc(err.message)}</p>`; return; }
+  if (!el.isConnected || S.settingsTab !== 'remote') return;
   const status = (id) => (p.status || []).find((r) => r.kind === 'peer' && r.env === 'peer:' + id);
   const pretty = (fp) => (fp || '').replace(/(.{4})(?=.)/g, '$1 ');
   const peerRows = (p.peers || []).map((x) => {
@@ -1149,24 +1194,24 @@ async function renderPeers(el) {
     try {
       await api('/api/peers', { id: v('p-id'), name: v('p-name'), addr: v('p-addr'), fingerprint: v('p-fp'), workspace: v('p-ws'), enabled: $('#p-en').checked });
       S.editPeer = ''; toast('Saved. Connecting…');
-      setTimeout(async () => { await reboot(); renderSettingsTab('remote'); }, 1500);
+      setTimeout(guard(async () => { await reboot(); again('remote'); }), 1500);
     } catch (err) { toast(err.message, true); }
   };
-  $('#peer-cancel') && ($('#peer-cancel').onclick = () => { S.editPeer = ''; renderSettingsTab('remote'); });
+  $('#peer-cancel') && ($('#peer-cancel').onclick = () => { S.editPeer = ''; again('remote'); });
   $('#grant-form').onsubmit = async (ev) => {
     ev.preventDefault();
     const ctl = $('#g-ctl').checked;
     if (ctl && !confirm('Allow this instance to start sessions and answer Claude prompts here?')) return;
     try { await api('/api/peer-grants', { name: v('g-name'), fingerprint: v('g-fp'), control: ctl }); toast('Allowed'); renderPeers(el); } catch (err) { toast(err.message, true); }
   };
-  $$('[data-grant-del]', el).forEach((b) => { b.onclick = async () => { if (!confirm('Revoke this instance? Its next request is refused.')) return; await api('/api/peer-grants/delete', { fingerprint: b.dataset.grantDel }); renderPeers(el); }; });
+  $$('[data-grant-del]', el).forEach((b) => { b.onclick = guard(async () => { if (!confirm('Revoke this instance? Its next request is refused.')) return; await api('/api/peer-grants/delete', { fingerprint: b.dataset.grantDel }); renderPeers(el); }); });
   $$('[data-peer-edit]', el).forEach((b) => { b.onclick = () => { S.editPeer = b.dataset.peerEdit; renderPeers(el); }; });
-  $$('[data-peer-del]', el).forEach((b) => { b.onclick = async () => { if (!confirm('Stop mirroring this instance? Its mirrored sessions are removed here.')) return; await api('/api/peers/delete', { id: b.dataset.peerDel }); setTimeout(async () => { await reboot(); renderSettingsTab('remote'); }, 500); }; });
+  $$('[data-peer-del]', el).forEach((b) => { b.onclick = guard(async () => { if (!confirm('Stop mirroring this instance? Its mirrored sessions are removed here.')) return; await api('/api/peers/delete', { id: b.dataset.peerDel }); setTimeout(guard(async () => { await reboot(); again('remote'); }), 500); }); });
   $$('[data-peer-test]', el).forEach((b) => {
     b.onclick = async () => {
       b.disabled = true; b.textContent = 'Connecting…';
       try { const r = await api('/api/peers/test', { id: b.dataset.peerTest }); toast('Connected to ' + (r.status.host || r.status.target) + (r.status.control ? ' (control granted)' : ' (read-only)')); } catch (err) { toast(err.message, true); }
-      await reboot(); renderSettingsTab('remote');
+      await reboot(); again('remote');
     };
   });
 }
@@ -1186,9 +1231,9 @@ function streamForm(s) {
 async function saveStream(f) {
   const v = (n) => f.elements[n].value.trim();
   const s = { id: v('id'), workspace: v('workspace'), name: v('name'), epic_ids: splitLines(v('epic_ids')), labels: splitLines(v('labels')), repos: splitLines(v('repos')), paths: splitLines(v('paths')) };
-  const old = S.boot.workstreams.find((x) => x.id === s.id);
+  const old = (S.boot.workstreams || []).find((x) => x.id === s.id);
   if (old) s.item_ids = old.item_ids;
-  try { await api('/api/workstreams', s); toast('Saved'); await reboot(); renderSettingsTab('workstreams'); } catch (e) { toast(e.message, true); }
+  try { await api('/api/workstreams', s); toast('Saved'); await reboot(); again('workstreams'); } catch (e) { toast(e.message, true); }
 }
 
 async function saveWorkspace(prev) {
@@ -1221,7 +1266,7 @@ async function saveWorkspace(prev) {
     api('/api/sync', { workspace: ws.id }).catch(() => {});
     S.settingsWS = ws.id;
     await reboot();
-    renderSettingsTab('workspaces');
+    again('workspaces');
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1420,7 +1465,7 @@ async function fillWhere(link) {
 document.addEventListener('click', async (e) => {
   const t = e.target;
   if (t.closest('a')) return;
-  const ws = t.closest('[data-ws]');
+  const ws = t.closest('#ws-tabs [data-ws]');
   if (ws) { selectWorkspace(ws.dataset.ws); return; }
   const sync = t.closest('[data-sync]');
   if (sync) { api('/api/sync', { workspace: S.ws, source: sync.dataset.sync }).then(() => toast('Refreshing ' + sync.dataset.sync)).catch((er) => toast(er.message, true)); return; }
@@ -1433,7 +1478,7 @@ document.addEventListener('click', async (e) => {
   const copy = t.closest('[data-copy]');
   if (copy) { navigator.clipboard?.writeText(copy.dataset.copy).then(() => toast('Copied')); return; }
   const start = t.closest('[data-start]');
-  if (start) { const it = S.ov?.active_tickets.find((x) => x.id === start.dataset.start); openNewSession({ link: start.dataset.start, prompt: it ? `Work on ${it.ref}: ${it.title}` : '' }); return; }
+  if (start) { const { ref, title } = start.dataset; openNewSession({ link: start.dataset.start, prompt: ref ? `Work on ${ref}: ${title}` : '' }); return; }
   const resume = t.closest('[data-resume]');
   if (resume) { openNewSession({ resume: resume.dataset.resume, cwd: resume.dataset.cwd }); return; }
   if (t.id === 'btn-link-session') { linkSession(); return; }
@@ -1459,7 +1504,7 @@ function selectRow(row) {
 async function linkSession() {
   const q = $('#link-target').value.trim();
   if (!q) return;
-  const hits = await api(`/api/search?q=${encodeURIComponent(q)}&ws=all`).catch(() => []);
+  const hits = (await api(`/api/search?q=${encodeURIComponent(q)}&ws=all`).catch(() => [])) || [];
   const items = hits.filter((h) => h.type !== 'session');
   const hit = items.find((h) => h.ref.toLowerCase() === q.toLowerCase()) || (items.length === 1 ? items[0] : null);
   if (!hit) { toast(items.length ? `Ambiguous: ${items.slice(0, 5).map((h) => h.ref).join(', ')}` : 'No matching ticket', true); return; }
@@ -1475,12 +1520,15 @@ async function sessionAct(act) {
   const id = S.drawer.id;
   try {
     if (act === 'send') {
-      const txt = $('#composer-text').value;
-      if (!txt.trim()) return;
-      await api('/api/sessions/send', { id, text: txt });
-      $('#composer-text').value = '';
-      growInput($('#composer-text'));
-      S.hist = null;
+      const el = $('#composer-text'), txt = el?.value || '';
+      if (!txt.trim() || S.sending) return;
+      S.sending = true;
+      el.value = ''; growInput(el);
+      try { await api('/api/sessions/send', { id, text: txt }); S.hist = null; } catch (e) {
+        const c = $('#composer-text'); // put the message back to retry
+        if (c && !c.value) { c.value = txt; growInput(c); }
+        throw e;
+      } finally { S.sending = false; }
     } else if (act === 'interrupt') {
       await api('/api/sessions/interrupt', { id });
       toast('Interrupt sent');
@@ -1518,6 +1566,7 @@ $('#search').addEventListener('blur', () => setTimeout(closeSearch, 150));
 document.addEventListener('keydown', (e) => {
   if (e.target.id === 'composer-text' && consoleKey(e)) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if (e.key === 'Escape' && typing && e.target.closest('#drawer')) { e.target.blur(); return; } // keep the panel and what was typed
   if (e.key === 'Escape') { if (!$('#agents-pop').hidden) { toggleAgents(false); $('#btn-agents').focus(); } else if (!$('#modal').hidden) closeModal(); else if (S.drawer) closeDrawer(); return; }
   if (!$('#modal').hidden) {
     if (e.key === 'Tab') { // keep focus inside the dialog
@@ -1538,7 +1587,9 @@ document.addEventListener('keydown', (e) => {
     case '[': case ']': { const i = tabs.indexOf(S.ws); selectWorkspace(tabs[(i + (e.key === ']' ? 1 : -1) + tabs.length) % tabs.length]); break; }
     case 's': e.preventDefault(); $('#stream-select').focus(); break;
     case 'j': case 'k': {
-      const rows = $$('main .row, #drawer .row').filter((r) => r.offsetParent);
+      // Focus steps (their main button), constellation lists, drawer rows.
+      const steps = $$('main .fx-step').map((li) => $('.fx-acts .btn, .fx-row > .btn', li)).filter(Boolean);
+      const rows = [...steps, ...$$('main .row, main .fitem, #drawer .row')].filter((r) => r.offsetParent);
       const i = rows.indexOf(document.activeElement);
       const n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'j' ? 1 : -1)))];
       if (n) { n.focus(); selectRow(n); }
@@ -1553,7 +1604,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 boot().then(() => {
-  const m = location.hash.match(/^#(item|session)=(.+)$/);
+  const m = location.hash.match(/[#&](item|session)=([^&]+)/);
   if (m) (m[1] === 'item' ? openItem : openSession)(decodeURIComponent(m[2]), false);
 }).catch((e) => banner('Failed to start: ' + e.message));
 
