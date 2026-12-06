@@ -300,7 +300,7 @@ func TestValidateSSH(t *testing.T) {
 	if err := ValidateSSH(&good); err != nil {
 		t.Fatal(err)
 	}
-	args := SSHArgs(good, NodeCommand(good)...)
+	args := SSHArgs(good, NodeCommand(good, "")...)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{"BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "ForwardAgent=no", "-- dev-box ~/.local/bin/agent-tracker node --hook-listen 127.0.0.1:7789"} {
 		if !strings.Contains(joined, want) {

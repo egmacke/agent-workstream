@@ -573,6 +573,7 @@ func (m *Manager) runner(env core.Environment) *sshRunner {
 	r.onUp = func(prev string, h NodeHello) { m.remoteUp(id, r, prev, h) }
 	r.onDown = func() { m.Notify() }
 	r.onFail = func(err error) { m.remoteConnectFailed(id, r, err) }
+	r.onHello = func(prev string, h NodeHello) { m.remoteHello(id, prev, h) }
 	m.runners[id] = r
 	return r
 }

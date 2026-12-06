@@ -543,5 +543,6 @@ func hasModules(dir string) bool {
 func MissingNode(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "exit status 127") || strings.Contains(m, "command not found") ||
+		strings.Contains(m, "flag provided but not defined") || // an older agent-tracker
 		(strings.Contains(m, "agent-tracker") && strings.Contains(m, "no such file or directory"))
 }

@@ -3,6 +3,8 @@ package claude
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,9 +104,14 @@ func SSHArgs(t core.SSHTarget, remote ...string) []string {
 	return append(a, remote...)
 }
 
-// NodeCommand is the remote command line for the node helper.
-func NodeCommand(t core.SSHTarget) []string {
+// NodeCommand is the remote command line for the node helper. client
+// names the dashboard environment, so two environments (or dashboards)
+// reaching one host get separate nodes instead of taking turns.
+func NodeCommand(t core.SSHTarget, client string) []string {
 	c := []string{firstNonEmpty(t.Command, defaultCmd), "node"}
+	if client != "" {
+		c = append(c, "--client", client)
+	}
 	if t.NoPersist {
 		c = append(c, "--no-persist")
 	}
@@ -169,6 +176,9 @@ type sshRunner struct {
 	onUp   func(prevInstance string, h NodeHello)
 	onDown func()
 	onFail func(error) // a connection attempt failed
+	// onHello runs on the reader before the replay that follows the hello
+	// is applied, so sessions are re-adopted before their events arrive.
+	onHello func(prevInstance string, h NodeHello)
 
 	mu         sync.Mutex
 	cmd        *exec.Cmd
@@ -208,6 +218,16 @@ func jitter(d time.Duration) time.Duration {
 }
 
 func sshSig(t core.SSHTarget) string { b, _ := json.Marshal(t); return string(b) }
+
+// client identifies this dashboard environment to the host, without
+// revealing the relay token it is derived from.
+func (r *sshRunner) client() string {
+	if r.token == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte("client:" + r.token))
+	return hex.EncodeToString(h[:6])
+}
 
 func (r *sshRunner) connected() bool {
 	r.mu.Lock()
@@ -317,7 +337,7 @@ func (r *sshRunner) connect() error {
 	if r.sshPath == "" {
 		return errors.New("ssh client not found (set AGENT_TRACKER_SSH)")
 	}
-	cmd := exec.Command(r.sshPath, SSHArgs(r.target, NodeCommand(r.target)...)...)
+	cmd := exec.Command(r.sshPath, SSHArgs(r.target, NodeCommand(r.target, r.client())...)...)
 	cmd.SysProcAttr = childAttr()
 	in, err1 := cmd.StdinPipe()
 	out, err2 := cmd.StdoutPipe()
@@ -342,10 +362,17 @@ func (r *sshRunner) connect() error {
 		var h NodeHello
 		if err = json.Unmarshal(res, &h); err == nil {
 			r.mu.Lock()
-			if r.cmd == cmd {
+			closed := r.closed
+			if r.cmd == cmd && !closed {
 				r.hello, r.lastOK, r.persistent = &h, time.Now(), h.Persistent
 			}
 			r.mu.Unlock()
+			if closed {
+				// Removed while connecting: Close saw no connection to end.
+				_ = in.Close()
+				_ = cmd.Process.Kill()
+				return errClosed
+			}
 			r.log.Info("remote host connected", "env", r.envID, "host", h.Host, "claude", h.ClaudeVersion, "persistent", h.Persistent,
 				"restarted", prevInstance != "" && h.Instance != prevInstance, "replay_gap", h.Gap)
 			if r.onUp != nil {
@@ -412,19 +439,25 @@ func (r *sshRunner) read(cmd *exec.Cmd, out io.Reader, errDone chan struct{}) {
 		switch {
 		case m.ID != "":
 			r.mu.Lock()
+			var hello *NodeHello
+			prev := r.instance
 			if m.ID == r.helloID && m.OK {
 				// Switch instance before the replay that follows is read:
 				// a restarted node numbers its events from 1 again.
-				var h struct {
-					Instance string `json:"instance"`
-				}
-				if json.Unmarshal(m.Result, &h) == nil && h.Instance != r.instance {
-					r.instance, r.lastSeq = h.Instance, 0
+				var h NodeHello
+				if json.Unmarshal(m.Result, &h) == nil {
+					hello = &h
+					if h.Instance != r.instance {
+						r.instance, r.lastSeq = h.Instance, 0
+					}
 				}
 			}
 			ch := r.pending[m.ID]
 			delete(r.pending, m.ID)
 			r.mu.Unlock()
+			if hello != nil && r.onHello != nil {
+				r.onHello(prev, *hello)
+			}
 			if ch != nil {
 				ch <- m.nodeResp
 			}

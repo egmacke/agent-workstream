@@ -50,6 +50,7 @@ type NodeConfig struct {
 	BridgeDir  string
 	Version    string
 	Roots      []string // optional: this host's own limit on working directories
+	Client     string   // dashboard environment this node serves (persistent node key)
 	HookListen string   // optional loopback address that receives Claude hooks to relay
 	Log        *slog.Logger
 }
@@ -162,14 +163,23 @@ type nodeClient struct {
 	dead bool
 }
 
+// nodeWriteTimeout bounds one write to a dashboard. Writes happen under
+// outMu, so a dashboard whose link went half-open must not stall the
+// sessions' events or the next dashboard's attach.
+const nodeWriteTimeout = 15 * time.Second
+
 func (c *nodeClient) write(b []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.dead {
 		return
 	}
+	if d, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = d.SetWriteDeadline(time.Now().Add(nodeWriteTimeout))
+	}
 	if _, err := c.w.Write(b); err != nil {
 		c.dead = true
+		go c.stop() // the dashboard reconnects and gets a replay
 	}
 }
 
@@ -272,6 +282,12 @@ func (n *node) attach(c *nodeClient, id string, h NodeHello, since uint64, insta
 		h.Gap = len(n.ring) > 0 && n.ring[0].seq > 1
 	}
 	h.Seq = n.seq
+	n.mu.Lock()
+	h.Hosted = h.Hosted[:0]
+	for _, x := range n.hosted {
+		h.Hosted = append(h.Hosted, *x)
+	}
+	n.mu.Unlock()
 	b, _ := json.Marshal(h)
 	out, _ := json.Marshal(nodeMsg{nodeResp: nodeResp{ID: id, OK: true, Result: b}})
 	c.write(append(out, '\n'))
@@ -299,6 +315,10 @@ func NodeCheck(ctx context.Context, cfg NodeConfig) NodeHello {
 func (n *node) send(m nodeMsg) {
 	n.outMu.Lock()
 	defer n.outMu.Unlock()
+	n.sendLocked(m)
+}
+
+func (n *node) sendLocked(m nodeMsg) {
 	n.seq++
 	m.Seq = n.seq
 	b, err := json.Marshal(m)
@@ -503,6 +523,16 @@ func (n *node) handleBridge(r nodeReq) {
 }
 
 func (n *node) onBridge(ev BridgeEvent) {
+	if ev.Ev == "list" {
+		for i := range ev.Sessions {
+			g := LookupGit(ev.Sessions[i].Cwd)
+			ev.Sessions[i].Git = &g
+		}
+	}
+	// The session table and the event log change together, so a dashboard
+	// attaching in between sees a hosted list that matches its replay.
+	n.outMu.Lock()
+	defer n.outMu.Unlock()
 	switch ev.Ev {
 	case "exited":
 		n.mu.Lock()
@@ -524,12 +554,8 @@ func (n *node) onBridge(ev BridgeEvent) {
 		}
 		n.mu.Unlock()
 	case "list":
-		for i := range ev.Sessions {
-			g := LookupGit(ev.Sessions[i].Cwd)
-			ev.Sessions[i].Git = &g
-		}
 	}
-	n.send(nodeMsg{Bridge: &ev})
+	n.sendLocked(nodeMsg{Bridge: &ev})
 }
 
 // ---- hook relay ----

@@ -23,6 +23,7 @@ func nodeCmd(args []string) int {
 	fs := flag.NewFlagSet("node", flag.ExitOnError)
 	roots := fs.String("roots", os.Getenv("AGENT_TRACKER_NODE_ROOTS"), "comma-separated directories this host allows sessions in, on top of the dashboard's own roots (recommended in a forced command)")
 	hook := fs.String("hook-listen", os.Getenv("AGENT_TRACKER_NODE_HOOKS"), "loopback address that receives Claude hooks on this host and relays them to the dashboard, e.g. 127.0.0.1:7789")
+	client := fs.String("client", "", "dashboard environment this connection belongs to (set by the dashboard): each gets its own persistent node")
 	check := fs.Bool("check", false, "print this host's capabilities as JSON and exit")
 	noPersist := fs.Bool("no-persist", os.Getenv("AGENT_TRACKER_NODE_PERSIST") == "0", "serve only this connection: sessions stop when it drops (default: a per-user node keeps them running and the dashboard re-attaches)")
 	daemon := fs.Bool("daemon", false, "run the persistent node (started automatically)")
@@ -31,7 +32,7 @@ func nodeCmd(args []string) int {
 	limit := fs.Duration("detached-limit", 24*time.Hour, "persistent node: after this long with no dashboard, stop running sessions and exit")
 	_ = fs.Parse(args)
 	p := defaultPaths()
-	cfg := claude.NodeConfig{ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: p["bridge"], Version: version, HookListen: *hook,
+	cfg := claude.NodeConfig{ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: p["bridge"], Version: version, HookListen: *hook, Client: *client,
 		Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	for _, r := range strings.Split(*roots, ",") {
 		if r = strings.TrimSpace(r); r != "" {
@@ -71,6 +72,9 @@ func nodeCmd(args []string) int {
 				}
 				if *hook != "" {
 					a = append(a, "--hook-listen", *hook)
+				}
+				if *client != "" {
+					a = append(a, "--client", *client)
 				}
 				return claude.SpawnNodeDaemon(exe, a, sock)
 			}

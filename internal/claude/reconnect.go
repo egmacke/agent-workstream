@@ -59,7 +59,10 @@ func (m *Manager) persistNodeStates() {
 }
 
 // remoteUp runs after each (re)connect to an SSH host.
-func (m *Manager) remoteUp(envID string, r *sshRunner, prev string, h NodeHello) {
+// remoteHello runs on the connection's reader, before the events the
+// node replays: sessions it still runs are re-adopted first, so their
+// replayed requests and output are not dropped.
+func (m *Manager) remoteHello(envID, prev string, h NodeHello) {
 	env, ok := m.envByID(envID)
 	if !ok {
 		return
@@ -69,6 +72,13 @@ func (m *Manager) remoteUp(envID string, r *sshRunner, prev string, h NodeHello)
 		m.hostRestarted(env)
 	} else {
 		m.adoptHosted(env, h.Hosted)
+	}
+}
+
+func (m *Manager) remoteUp(envID string, r *sshRunner, prev string, h NodeHello) {
+	env, ok := m.envByID(envID)
+	if !ok {
+		return
 	}
 	if h.Gap {
 		m.log.Warn("events from the host were dropped while disconnected; re-reading state", "env", envID)
@@ -123,6 +133,13 @@ func (m *Manager) hostRestarted(env core.Environment) {
 		}
 	}
 	m.log.Warn("remote host restarted; its dashboard sessions ended", "env", env.ID, "sessions", len(ids), "auto_resume", len(resume))
+	// Started apart from the connection's reader, which runs this before
+	// the connection is up: a start waits for it.
+	go m.autoResume(env, resume)
+	m.Notify()
+}
+
+func (m *Manager) autoResume(env core.Environment, resume []core.Session) {
 	for _, s := range resume {
 		ns, err := m.Start(StartOpts{Env: env.ID, Cwd: s.Cwd, Resume: s.SessionID, Prompt: autoResumePrompt, Workspace: s.Workspace})
 		if err != nil {
@@ -132,7 +149,9 @@ func (m *Manager) hostRestarted(env core.Environment) {
 		}
 		m.st.Audit("session.autoresume", fmt.Sprintf("%s env=%s after host restart", ns.ID, env.ID))
 	}
-	m.Notify()
+	if len(resume) > 0 {
+		m.Notify()
+	}
 }
 
 func (m *Manager) markInterrupted(id, why string) {

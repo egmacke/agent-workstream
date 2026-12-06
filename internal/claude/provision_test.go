@@ -122,3 +122,24 @@ func TestNodeRestartsIntoUpdateWhenIdle(t *testing.T) {
 		t.Fatalf("start while draining was not refused: %d events", len(n.ring))
 	}
 }
+
+func TestWithinRootsEdgeRoots(t *testing.T) {
+	d := t.TempDir()
+	sub := filepath.Join(d, "a", "b")
+	_ = os.MkdirAll(sub, 0o755)
+	_ = os.MkdirAll(d+"x", 0o755)
+	t.Cleanup(func() { os.RemoveAll(d + "x") })
+	if !WithinRoots(sub, []string{"/"}) {
+		t.Error("/ should contain everything")
+	}
+	if !WithinRoots(sub, []string{d}) || !WithinRoots(d, []string{d}) {
+		t.Error("a root should contain itself and its children")
+	}
+	if WithinRoots(d+"x", []string{d}) {
+		t.Error("sibling with a shared prefix accepted")
+	}
+	t.Setenv("HOME", d)
+	if !WithinRoots(sub, []string{"~"}) {
+		t.Error("~ should expand to the home directory")
+	}
+}

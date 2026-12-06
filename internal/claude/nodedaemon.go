@@ -42,7 +42,7 @@ func NodeSocket(cfg NodeConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	h := sha256.Sum256([]byte(strings.Join([]string{cfg.ClaudePath, cfg.BridgeDir, cfg.HookListen, strings.Join(cfg.Roots, "\x00")}, "\x01")))
+	h := sha256.Sum256([]byte(strings.Join([]string{cfg.Client, cfg.ClaudePath, cfg.BridgeDir, cfg.HookListen, strings.Join(cfg.Roots, "\x00")}, "\x01")))
 	return filepath.Join(dir, "node-"+hex.EncodeToString(h[:6])+".sock"), nil
 }
 

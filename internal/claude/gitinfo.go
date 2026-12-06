@@ -139,7 +139,7 @@ func WithinRoots(path string, roots []string) bool {
 		if err != nil {
 			continue
 		}
-		if p == rr || strings.HasPrefix(p, rr+string(filepath.Separator)) {
+		if rel, err := filepath.Rel(rr, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return true
 		}
 	}
@@ -147,6 +147,11 @@ func WithinRoots(path string, roots []string) bool {
 }
 
 func expandHome(p string) string {
+	if p == "~" {
+		if h, err := os.UserHomeDir(); err == nil {
+			return h
+		}
+	}
 	if strings.HasPrefix(p, "~/") {
 		if h, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(h, p[2:])

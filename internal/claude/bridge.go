@@ -82,6 +82,13 @@ func (b *Bridge) Available() (bool, string) {
 
 func (b *Bridge) ensure() error {
 	b.mu.Lock()
+	// A reaped bridge (stdin closed) is still exiting: wait for it, then
+	// start a new one, rather than sending to it.
+	for deadline := time.Now().Add(5 * time.Second); b.cmd != nil && b.stdin == nil && time.Now().Before(deadline); {
+		b.mu.Unlock()
+		time.Sleep(25 * time.Millisecond)
+		b.mu.Lock()
+	}
 	b.lastUse = time.Now()
 	if b.cmd != nil {
 		ready := b.ready
