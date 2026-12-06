@@ -15,9 +15,9 @@ import (
 
 // Remote Control (claude.ai/code and the Claude apps) can drive a session
 // that runs in a Claude Code process. The dashboard never speaks the Remote
-// Control protocol itself. It shows the link when it knows it (from the hook
-// header, or one the user pasted) and otherwise says how to turn it on for
-// this particular session.
+// Control protocol itself. It shows the link when it knows it (from the
+// process's session record, the hook header, or one the user pasted) and
+// otherwise says how to turn it on for this particular session.
 
 const rcSetting = "rc_links"
 const rcBase = "https://claude.ai/code/"
@@ -37,7 +37,7 @@ type RCStep struct {
 // claude.ai/code or the Claude apps.
 type RemoteControl struct {
 	URL    string   `json:"url,omitempty"`
-	Source string   `json:"source,omitempty"` // hooks | pasted
+	Source string   `json:"source,omitempty"` // auto | pasted
 	Steps  []RCStep `json:"steps,omitempty"`
 	// CanPaste is true when a pasted link can be attached to this session.
 	CanPaste bool `json:"can_paste"`
@@ -136,7 +136,7 @@ func (a *App) remoteControl(s core.Session) *RemoteControl {
 	rc := &RemoteControl{CanPaste: !claude.IsPeerID(s.ID)}
 	if s.HandoffURL != "" && strings.HasPrefix(s.HandoffURL, rcBase) {
 		rc.URL = s.HandoffURL
-		rc.Source = "hooks"
+		rc.Source = "auto"
 		if l, ok := a.rcLinks()[s.ID]; ok && rcBase+l.ID == s.HandoffURL {
 			rc.Source = "pasted"
 		}

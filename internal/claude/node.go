@@ -399,6 +399,7 @@ func (n *node) agents(ctx context.Context, profile string) (any, error) {
 	if err := json.Unmarshal(out, &entries); err != nil {
 		return nil, fmt.Errorf("unexpected claude agents output: %w", err)
 	}
+	fillBridgeIDs(entries, profile)
 	for i := range entries {
 		g := LookupGit(entries[i].Cwd)
 		entries[i].Git = &g

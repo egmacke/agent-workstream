@@ -91,7 +91,7 @@ func TestRemoteControlHookLinkWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, _ := a.SessionDetail("local:term", 0)
-	if d.RemoteControl.URL != "https://claude.ai/code/session_fromHook1" || d.RemoteControl.Source != "hooks" {
+	if d.RemoteControl.URL != "https://claude.ai/code/session_fromHook1" || d.RemoteControl.Source != "auto" {
 		t.Fatalf("rc = %+v", d.RemoteControl)
 	}
 }

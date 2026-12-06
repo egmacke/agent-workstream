@@ -217,7 +217,7 @@ func (m *Manager) matrix(c Capabilities) []Capability {
 	return []Capability{
 		{Type: "Local interactive (terminal)", Discovery: yn(c.AgentsJSON, "yes", "no"), Status: yn(c.AgentsJSON, "busy/waiting/idle", "no") + " · hooks: " + hooks,
 			Read: "hooks: last message (opt-in); SDK history", Control: "no — owned by its terminal; no supported second writer",
-			Handoff: "Remote Control URL when the session enabled /remote-control (via hook header)", Via: "claude agents --json, hooks",
+			Handoff: "Remote Control URL when the session has Remote Control on (from its session record or the hook header)", Via: "claude agents --json, hooks",
 			Notes: "Approvals must be answered in the terminal or the Remote Control page."},
 		{Type: "Local background (claude --bg)", Discovery: yn(c.AgentsJSON, "yes", "no"), Status: yn(c.AgentsJSON, "state + status/waitingFor", "no"),
 			Read: "claude logs <id> (terminal output)", Control: "stop only via CLI; prompts need attach",
@@ -410,6 +410,11 @@ type agentEntry struct {
 	State      string   `json:"state"`
 	WaitingFor string   `json:"waitingFor"`
 	Git        *GitInfo `json:"git,omitempty"` // set by agent-tracker node on remote hosts
+	// BridgeSessionID is the Remote Control session id, from the process's
+	// session record (see rcfile.go). BridgeChecked is true when that record
+	// was read, so an empty id means Remote Control is off.
+	BridgeSessionID string `json:"bridgeSessionId,omitempty"`
+	BridgeChecked   bool   `json:"bridgeChecked,omitempty"`
 }
 
 func mapAgentStatus(e agentEntry) string {
@@ -485,6 +490,7 @@ func (m *Manager) pollOnce(ctx context.Context) {
 		if err := json.Unmarshal(out, &entries); err != nil {
 			continue
 		}
+		fillBridgeIDs(entries, env.Profile)
 		now := time.Now()
 		m.mu.Lock()
 		m.lastPollOK[env.ID] = now
@@ -725,6 +731,13 @@ func (m *Manager) observeAgent(env core.Environment, e agentEntry, now time.Time
 	}
 	if g != nil {
 		s.Repo, s.Branch, s.Worktree = g.Repo, g.Branch, g.Worktree
+	}
+	if alive && e.BridgeChecked {
+		if e.BridgeSessionID != "" && rcIDRe.MatchString(e.BridgeSessionID) {
+			s.HandoffURL = RCBase + e.BridgeSessionID
+		} else if strings.HasPrefix(s.HandoffURL, RCBase) {
+			s.HandoffURL = "" // Remote Control was turned off.
+		}
 	}
 	m.applyControlInfo(&s, env)
 	if !exists || sessionChanged(prev, s) {
