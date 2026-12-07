@@ -117,7 +117,6 @@ func (s *Server) buildMux() *http.ServeMux {
 	get("/api/focus", s.focus)
 	get("/api/checkouts", s.checkouts)
 	get("/api/workenvs", s.workEnvs)
-	get("/api/flow", s.flow)
 	get("/api/constellation", s.constellation)
 	get("/api/item", s.item)
 	get("/api/session", s.session)

@@ -4,58 +4,21 @@ import (
 	"testing"
 )
 
-func TestFlowGroupsAndStages(t *testing.T) {
+func TestConstellationTracesToEpic(t *testing.T) {
 	a := demoApp(t)
-	f, err := a.BuildFlow("synap-demo")
+	f, err := a.BuildFocus("synap-demo", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Groups) == 0 || len(f.Groups) > flowMaxGroups || len(f.Stages) != 5 {
-		t.Fatalf("groups=%d stages=%v", len(f.Groups), f.Stages)
-	}
-	if f.Groups[0].Kind != "workstream" || f.Groups[0].Name != "Frontend" {
-		t.Fatalf("workstreams come first: %+v", f.Groups[0].Name)
-	}
-	seen := map[string]string{}
-	blocked := 0
-	for _, g := range f.Groups {
-		if len(g.Stages) != 5 {
-			t.Fatalf("%s stages = %d", g.Name, len(g.Stages))
-		}
-		for _, st := range g.Stages {
-			for _, x := range st {
-				if prev, dup := seen[x.ID]; dup {
-					t.Fatalf("%s in both %s and %s", x.ID, prev, g.Name)
-				}
-				seen[x.ID] = g.Name
-				if x.Status == FBlocked {
-					blocked++
-				}
-				if x.Title == "Fraud rules API" {
-					t.Fatal("an outside blocker is not the user's work")
-				}
-			}
-		}
-	}
-	if blocked < 3 {
-		t.Fatalf("blocked stories = %d, want the demo chain and outside blocker", blocked)
-	}
-}
-
-func TestConstellationTracesToEpic(t *testing.T) {
-	a := demoApp(t)
-	f, _ := a.BuildFlow("synap-demo")
 	var c *Constellation
-	for _, g := range f.Groups {
-		for _, e := range g.Epics {
-			x, err := a.BuildConstellation(e.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, n := range x.Nodes {
-				if n.External {
-					c = x
-				}
+	for _, e := range f.Epics {
+		x, err := a.BuildConstellation(e.ID)
+		if err != nil {
+			continue // the "no epic" bucket
+		}
+		for _, n := range x.Nodes {
+			if n.External {
+				c = x
 			}
 		}
 	}
