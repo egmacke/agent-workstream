@@ -47,6 +47,8 @@ func main() {
 		os.Exit(doctor())
 	case "node":
 		os.Exit(nodeCmd(args))
+	case "mcp":
+		os.Exit(mcpCmd(args))
 	case "remote":
 		os.Exit(remoteCmd(args))
 	case "peer":
@@ -63,7 +65,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|web-password|bench|doctor|paths|version|node|remote|peer] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|web-password|mcp|bench|doctor|paths|version|node|remote|peer] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -207,6 +209,17 @@ func build(o options) (*web.Server, *app.App, error) {
 		tok = hex.EncodeToString(b)
 		_ = st.SetSetting("hook_token", tok)
 	}
+	apiTok := st.Setting("api_token")
+	if apiTok == "" {
+		b := make([]byte, 24)
+		_, _ = rand.Read(b)
+		apiTok = hex.EncodeToString(b)
+		_ = st.SetSetting("api_token", apiTok)
+	}
+	self, _ := os.Executable()
+	if self != "" {
+		self, _ = filepath.EvalSymlinks(self)
+	}
 	var ident *peer.Identity
 	var identErr string
 	if !o.bench {
@@ -221,10 +234,10 @@ func build(o options) (*web.Server, *app.App, error) {
 	cm := claude.New(claude.Config{
 		ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: paths["bridge"], Demo: demo,
 		SSHPath: lookup("AGENT_TRACKER_SSH", "ssh"), HookToken: tok, PeerIdentity: ident,
-		Version: version, DistDir: paths["dist"],
+		Version: version, DistDir: paths["dist"], AssistantDir: filepath.Join(paths["data"], "assistant"),
 	}, st, log)
 	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
-	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, Version: version, Paths: paths, Started: time.Now(),
+	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, APIToken: apiTok, SelfExe: self, Version: version, Paths: paths, Started: time.Now(),
 		Peer: ident, PeerError: identErr, PeerListen: o.peerListen}
 	return srv, a, nil
 }
@@ -253,6 +266,12 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	} else {
 		hs = &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 		go func() { errc <- hs.Serve(ln) }()
+	}
+	if !o.bench && o.db == "" {
+		// Lets `agent-tracker mcp` find this dashboard.
+		if err := writeAPIFile(srv.LocalURL(), srv.APIToken); err != nil {
+			a.Log.Warn("api file", "err", err)
+		}
 	}
 	go a.Claude.Run(ctx)
 	go a.RunSync(ctx)

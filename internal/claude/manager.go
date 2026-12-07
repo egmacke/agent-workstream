@@ -47,6 +47,8 @@ type Config struct {
 	HookToken string
 	// PeerIdentity is this instance's TLS identity for peers (nil disables peers).
 	PeerIdentity *peer.Identity
+	// AssistantDir is the working directory of the dashboard's assistant.
+	AssistantDir string
 }
 
 // Manager owns session discovery, liveness and control.
@@ -1257,6 +1259,10 @@ type StartOpts struct {
 	Model          string `json:"model"`
 	Workspace      string `json:"workspace"`
 	LinkItem       string `json:"link_item"`
+	// Set only by StartAssistant (never from a request body): the dashboard's
+	// own assistant runs in its own directory with extra bridge options.
+	assistant bool
+	extra     map[string]any
 }
 
 var (
@@ -1277,6 +1283,9 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 		if e.ID == o.Env && e.Enabled {
 			env, found = e, true
 		}
+	}
+	if o.assistant {
+		env, found = m.assistantEnv(), true
 	}
 	if !found {
 		return core.Session{}, fmt.Errorf("%w: unknown or disabled environment %q", ErrNotAllowed, o.Env)
@@ -1323,7 +1332,7 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 		if st, err := os.Stat(o.Cwd); err != nil || !st.IsDir() {
 			return core.Session{}, fmt.Errorf("%w: working directory does not exist", ErrNotAllowed)
 		}
-		if !WithinRoots(o.Cwd, env.Roots) {
+		if !o.assistant && !WithinRoots(o.Cwd, env.Roots) {
 			return core.Session{}, fmt.Errorf("%w: %s is outside the environment's approved roots", ErrNotAllowed, o.Cwd)
 		}
 		g = LookupGit(o.Cwd)
@@ -1374,6 +1383,9 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 	}
 	if o.Model != "" {
 		cmd["model"] = o.Model
+	}
+	for k, v := range o.extra {
+		cmd[k] = v
 	}
 	var err error
 	if remote != nil {

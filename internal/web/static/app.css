@@ -614,3 +614,47 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .we-acts input { width: 100%; }
   .login-box { padding: 1.25rem; }
 }
+
+/* ---------------------------------------------------------------- assistant panel */
+:root { --as-w: 400px; --as-h: 42vh; }
+.assistant-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--accent); color: var(--accent); background: var(--panel); border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.assistant-btn[aria-expanded="true"] { background: var(--accent); color: #fff; }
+.assistant { position: fixed; z-index: 16; background: var(--panel); display: flex; flex-direction: column; box-shadow: 0 0 24px rgb(0 0 0 / .1); }
+.as-dock-right .assistant { top: var(--top-h, 53px); right: 0; bottom: 0; width: var(--as-w); border-left: 1px solid var(--line); }
+.as-dock-left .assistant { top: var(--top-h, 53px); left: 0; bottom: 0; width: var(--as-w); border-right: 1px solid var(--line); }
+.as-dock-bottom .assistant { left: 0; right: 0; bottom: 0; height: var(--as-h); border-top: 1px solid var(--line); }
+body.assistant-open.as-dock-left main { margin-left: var(--as-w); }
+body.assistant-open.as-dock-right main { margin-right: var(--as-w); }
+body.assistant-open.as-dock-right.drawer-open main { margin-right: calc(var(--as-w) + min(560px, 46vw)); }
+body.assistant-open.as-dock-right .drawer { right: var(--as-w); }
+body.assistant-open.as-dock-left .drawer { left: auto; }
+body.assistant-open.as-dock-bottom main { padding-bottom: var(--as-h); }
+body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
+.as-resize { position: absolute; z-index: 1; touch-action: none; }
+.as-dock-right .as-resize { left: -3px; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
+.as-dock-left .as-resize { right: -3px; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
+.as-dock-bottom .as-resize { top: -3px; left: 0; right: 0; height: 6px; cursor: ns-resize; }
+.as-resize:hover { background: var(--accent); opacity: .4; }
+.as-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.as-head h2 { margin: 0; font-size: 15px; }
+.as-head .as-state { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-dock { display: inline-flex; gap: 2px; }
+.as-dock [aria-pressed="true"] { color: var(--accent); background: var(--panel-2); }
+.as-console { flex: 1 1 auto; min-height: 80px; margin: 8px 10px 0; font-size: 13px; }
+.as-pending { flex: none; max-height: 45%; overflow: auto; padding: 0 10px; }
+.as-pending:not(:empty) { padding-top: 8px; }
+.as-input { margin: 8px 10px 10px; }
+.as-empty { font-family: var(--sans, system-ui); color: #d7dbe0; }
+.as-empty p { margin: 4px 0 10px; }
+.as-examples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.as-empty code { color: #8fb6ff; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .as-dock-left .assistant, .as-dock-right .assistant, .as-dock-bottom .assistant { top: var(--top-h, 53px); left: 0; right: 0; bottom: 0; width: auto; height: auto; }
+  body.assistant-open main { margin-left: 0 !important; margin-right: 0 !important; padding-bottom: 0 !important; }
+  .as-dock, .as-resize { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1100px) {
+  body.assistant-open.as-dock-left .drawer, body.assistant-open.as-dock-right .drawer { width: calc(100vw - var(--as-w)); }
+}
+/* Phones: the panel fills the screen; a panel Claude opens shows over it. */
+@media (max-width: 900px) { body.assistant-open .drawer { z-index: 17; right: 0 !important; bottom: 0 !important; } }

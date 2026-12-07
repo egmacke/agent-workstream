@@ -58,7 +58,7 @@ func (a *App) dismissedWorkEnvs() map[string]bool {
 // sessionID, only that session's. With detail, git reports whether each
 // has uncommitted changes.
 func (a *App) PendingWorkEnvs(sessionID string, detail bool) []WorkEnv {
-	sessions, _ := a.Store.Sessions()
+	sessions := a.listedSessions()
 	saved := map[string]bool{}
 	for _, c := range a.Checkouts() {
 		saved[c.Env+"\x00"+c.Path] = true

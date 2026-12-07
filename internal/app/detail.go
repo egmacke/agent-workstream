@@ -226,7 +226,7 @@ func (a *App) Search(q, ws string, limit int) []SearchHit {
 		}
 		rows.Close()
 	}
-	sessions, _ := a.Store.Sessions()
+	sessions := a.listedSessions()
 	lq := strings.ToLower(q)
 	for _, s := range sessions {
 		if len(out) >= limit+10 {

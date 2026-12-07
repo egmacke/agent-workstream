@@ -36,9 +36,14 @@ type Server struct {
 	Log       *slog.Logger
 	Addr      string // listen address actually bound
 	HookToken string
-	Version   string
-	Paths     map[string]string
-	Started   time.Time
+	// APIToken lets the agent-tracker MCP server (a local process, not a
+	// browser) call the API; see apiTokenOK.
+	APIToken string
+	// SelfExe is this program, started as the assistant's MCP server.
+	SelfExe string
+	Version string
+	Paths   map[string]string
+	Started time.Time
 	// Peer is this instance's TLS identity for other agent-tracker instances.
 	Peer       *peer.Identity
 	PeerError  string          // why there is no identity
@@ -51,6 +56,7 @@ type Server struct {
 	mux      *http.ServeMux
 	stopOnce sync.Once
 	stop     chan struct{}
+	ui       uiBus
 }
 
 // Stop ends long-lived event streams so a graceful shutdown is quick.
@@ -167,6 +173,12 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/hooks/uninstall", s.hooksUninstall)
 	post("/api/demo/fail", s.demoFail)
 	mux.HandleFunc("POST /hooks/claude", s.hook)
+	get("/api/ui/state", s.uiStateGet)
+	post("/api/ui/state", s.uiStatePost)
+	post("/api/ui/command", s.uiCommand)
+	get("/api/assistant", s.assistantGet)
+	post("/api/assistant/start", s.assistantStart)
+	get("/api/mcp", s.mcpInfo)
 	post("/api/web-password", s.setWebPassword)
 	post("/logout", s.logout)
 	return mux
@@ -216,6 +228,11 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 // header (forces a CORS preflight that is never granted cross-origin).
 func (s *Server) write(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.apiTokenOK(r) {
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			h(w, r)
+			return
+		}
 		if !s.sameOrigin(r) {
 			http.Error(w, "cross-origin write refused", http.StatusForbidden)
 			return
@@ -328,6 +345,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ch := s.App.Hub.Subscribe()
 	defer s.App.Hub.Unsubscribe(ch)
+	uc := s.ui.subscribe()
+	defer s.ui.unsubscribe(uc)
 	fmt.Fprintf(w, "retry: 3000\nevent: hello\ndata: %d\n\n", s.App.Store.Version())
 	fl.Flush()
 	ping := time.NewTicker(30 * time.Second)
@@ -340,6 +359,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		case ev := <-ch:
 			fmt.Fprintf(w, "event: %s\ndata: %d\n\n", ev, s.App.Store.Version())
+			fl.Flush()
+		case b := <-uc:
+			fmt.Fprintf(w, "event: ui\ndata: %s\n\n", b)
 			fl.Flush()
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")

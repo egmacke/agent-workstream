@@ -210,10 +210,20 @@ Your manual links and rejections are preserved across syncs. In the All workspac
 | `r` | Refresh all sources |
 | `t` | Toggle theme |
 | `n` | New Claude session |
+| `c` | Claude assistant panel |
 | `?` | Keyboard help |
 | `Esc` | Close |
 
 Your selected workspace, workstream and theme persist across restarts.
+
+### Claude assistant panel
+
+**✦ Claude** in the top bar (or `c`) opens a chat with a Claude session that runs inside the dashboard. Ask it what needs you, which agents are stuck, or what an epic is waiting on. It answers from live dashboard data and shows what it talks about: it opens tickets and sessions in the side panel, switches workspace, opens epic maps and runs searches.
+
+- **It asks before changing anything.** Reading and navigating run straight away. Starting, messaging, interrupting or ending agents, answering their approvals and changing tickets show an approval card in the panel first.
+- **Dock it** to the left, right or bottom edge with the buttons in its header, and drag its inner edge to resize it. The browser remembers the dock, the size and whether the panel was open.
+- **Conversations persist.** It runs with your Claude login and settings in its own empty folder (`~/.local/share/agent-tracker/assistant`). After a restart, your next message resumes the last conversation; **New chat** starts over. The assistant's session is kept out of agent lists.
+- On phones the panel fills the screen, and a ticket or session it opens shows over it.
 
 ### Outages
 
@@ -412,6 +422,27 @@ They combine: a peer's SSH hosts appear here through the peer.
   - revocation
   - removal
 
+### MCP server: the dashboard as Claude Code tools
+
+`agent-tracker mcp` is a Model Context Protocol server over stdio. It gives any Claude Code session the assistant panel's tools. Add it once:
+
+```bash
+claude mcp add --scope user agent-tracker -- ~/.local/bin/agent-tracker mcp
+```
+
+Settings → Claude shows this command with the right path. The server finds the running dashboard through `~/.local/share/agent-tracker/api.json`. The dashboard writes that file at start-up with its loopback URL and a local API token, readable only by you. To point it elsewhere, use `--url` and `--token` (or `AGENT_TRACKER_URL` and `AGENT_TRACKER_TOKEN`).
+
+| Tool | Does |
+|---|---|
+| `focus`, `search`, `get_item`, `item_actions` | Read the focus queue, find and read tickets, epics, projects and PRs |
+| `list_agents`, `get_agent` | Agent sessions on every machine, with pending requests and recent transcript |
+| `checkouts`, `environments` | Where agents can run: checkouts, allowed roots, host capacity |
+| `start_agent`, `message_agent`, `interrupt_agent`, `end_agent`, `answer_request` | Control dashboard-run agents |
+| `run_item_action`, `sync` | Change a ticket in its provider; refresh sources |
+| `ui_state`, `ui_open`, `ui_select_workspace`, `ui_search`, `ui_notify` | See what the open dashboard shows, and drive it |
+
+`ui_*` tools act on dashboard tabs that are open and visible. When none is open, they say so.
+
 ### Clearing cached session content
 
 Settings → Claude → *Clear cached session content* deletes these:
@@ -505,6 +536,7 @@ Tokens stored in plain text by earlier versions are sealed automatically at star
 - **Browser writes** require a same-origin `Origin` header and an `X-Agent-Tracker` header. A cross-site page cannot send them without a CORS preflight, which the server never grants.
 - **Content Security Policy:** `default-src 'self'`, with no inline script and no framing.
 - **Hooks** authenticate with a random per-install token, compared in constant time.
+- **The MCP server** calls the API with a second random token (`Authorization: Bearer`), accepted on loopback only. It is stored in `~/.local/share/agent-tracker/api.json`, readable only by you. The browser-driving endpoint accepts a fixed list of navigation actions, not script. The assistant runs read and navigation tools without asking; every tool that changes agents or tickets needs your approval in the panel.
 - **Tokens** are sealed in the desktop keyring or encrypted in the database (see [Credential storage](#credential-storage)) and are never returned to the browser. They are validated with the provider before they are stored. Diagnostics redact them, and errors containing a token are scrubbed.
 - **Provider changes** are off per provider until you allow them, need an explicit confirmed action, are refused on conflicting state, and are audited (see [Changing Shortcut, GitHub and Notion](#changing-shortcut-github-and-notion)).
 - **Agent operations** apply only to sessions the dashboard registered and roots you approved. There is no general-purpose shell or command endpoint.

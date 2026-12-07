@@ -174,7 +174,7 @@ func repoName(r string) string {
 // ListCheckouts returns saved checkouts with live state, ranked for itemID
 // when one is given.
 func (a *App) ListCheckouts(itemID string) CheckoutList {
-	sessions, _ := a.Store.Sessions()
+	sessions := a.listedSessions()
 	want := a.checkoutWants(itemID)
 	var res CheckoutList
 	for _, c := range a.Checkouts() {
@@ -342,7 +342,7 @@ func (a *App) previousUses(it core.Item, links []core.Link) []prevUse {
 		}
 		return epic != "" && (src == epic || epicOf[src] == epic), false
 	}
-	sessions, _ := a.Store.Sessions()
+	sessions := a.listedSessions()
 	byID := make(map[string]core.Session, len(sessions))
 	for _, s := range sessions {
 		byID[s.ID] = s

@@ -4,7 +4,8 @@
 // Code sessions through the official Claude Agent SDK and speaks
 // newline-delimited JSON on stdin/stdout:
 //
-//   in : {op:"start", key, cwd, prompt, resume?, permissionMode?, model?, env?}
+//   in : {op:"start", key, cwd, prompt, resume?, permissionMode?, model?, env?,
+//         mcpServers?, appendSystemPrompt?, allowedTools?}
 //        {op:"send", key, text}
 //        {op:"decide", key, requestId, behavior:"allow"|"deny", message?, updatedInput?}
 //        {op:"interrupt", key}
@@ -112,6 +113,11 @@ async function start(cmd) {
   if (cmd.model) options.model = cmd.model;
   if (cmd.claudePath) options.pathToClaudeCodeExecutable = cmd.claudePath;
   if (cmd.env) options.env = { ...process.env, ...cmd.env };
+  // The dashboard's own assistant gets the agent-tracker MCP server and
+  // a note about where it runs; ordinary sessions never set these.
+  if (cmd.mcpServers) options.mcpServers = cmd.mcpServers;
+  if (cmd.appendSystemPrompt) options.systemPrompt = { ...options.systemPrompt, append: cmd.appendSystemPrompt };
+  if (Array.isArray(cmd.allowedTools)) options.allowedTools = cmd.allowedTools;
 
   try {
     const q = query({ prompt: input, options });

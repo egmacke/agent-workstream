@@ -198,7 +198,13 @@ func (a *App) load(wsID, streamID string) (*dataset, error) {
 		a.Claude.Decorate(&sessions[i], d.now)
 		d.sessByID[sessions[i].ID] = sessions[i]
 	}
-	d.sessions = sessions
+	// The dashboard's own assistant stays reachable by id but out of lists.
+	d.sessions = sessions[:0:0]
+	for _, s := range sessions {
+		if !a.Claude.IsAssistant(s) {
+			d.sessions = append(d.sessions, s)
+		}
+	}
 	reqs, _ := a.Store.Requests("", true, 500)
 	for _, r := range reqs {
 		d.pending[r.SessionID] = append(d.pending[r.SessionID], r)

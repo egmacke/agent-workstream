@@ -297,3 +297,21 @@ func (a *App) SyncRunning(ws, source string) bool {
 	defer a.mu.Unlock()
 	return a.running[ws+"/"+source]
 }
+
+// ListedSessions returns stored sessions without the dashboard's own
+// assistant, which has its own panel and is never shared with peers.
+func (a *App) ListedSessions() ([]core.Session, error) {
+	all, err := a.Store.Sessions()
+	out := all[:0]
+	for _, s := range all {
+		if !a.Claude.IsAssistant(s) {
+			out = append(out, s)
+		}
+	}
+	return out, err
+}
+
+func (a *App) listedSessions() []core.Session {
+	s, _ := a.ListedSessions()
+	return s
+}

@@ -1,5 +1,6 @@
 // agent-tracker browser client. No framework, no build step.
 import { initFlow, showView, refresh as refreshFlowView, currentView } from './flow.js';
+import { initAssistant, toggleAssistant, refreshAssistant, assistantOpen } from './assistant.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -82,11 +83,13 @@ async function boot() {
   S.stream = sel.workstream || '';
   renderSwitcher();
   initFlow({ api, esc, ago, safeURL, wsName, ws: () => S.ws, toast, openItem, openSession, openNewSession, openCleanup, syncInfo, syncNow, showView: (v, o) => showView(v, o) });
+  initAssistant({ api, esc, toast, consoleLine, requestCard, growInput });
   await loadOverview();
   const ep = location.hash.match(/^#epic=([^&]+)/);
   await showView(ep ? 'const' : currentView(), ep ? { id: decodeURIComponent(ep[1]) } : {});
   S.flowReady = true;
   connectEvents();
+  setInterval(reportUI, 1500);
   checkWorkEnvs();
   resumeInterrupted();
   oauthReturn();
@@ -169,6 +172,7 @@ function toggleAgents(open) {
   if (open) pop.querySelector('button')?.focus();
 }
 $('#btn-agents').onclick = () => toggleAgents();
+$('#btn-assistant').onclick = () => toggleAssistant();
 document.addEventListener('click', (e) => {
   if (!e.target.closest('.agents-menu')) { if (!$('#agents-pop').hidden) toggleAgents(false); return; }
   if (e.target.closest('#agents-pop [data-session]')) toggleAgents(false);
@@ -697,6 +701,7 @@ function requestCard(r, controllable) {
 async function decide(btn) {
   const id = btn.dataset.req, behavior = btn.dataset.decide;
   const card = btn.closest('.request');
+  const inAssistant = !!btn.closest('#assistant');
   const body = { request_id: id, behavior };
   if (behavior === 'answer') {
     const answers = {};
@@ -717,7 +722,47 @@ async function decide(btn) {
     if (out) out.textContent = e.message;
     toast((e.status === 409 ? 'Duplicate: ' : e.status === 410 ? 'Expired: ' : '') + e.message, true);
   }
-  setTimeout(() => refreshSession(true), 300);
+  setTimeout(() => (inAssistant ? refreshAssistant(false) : refreshSession(true)), 300);
+}
+
+// ---------------------------------------------------------------- driven by Claude
+// runUI carries out a command from the agent-tracker MCP server (the
+// assistant panel, or Claude Code in a terminal). Only these actions exist.
+async function runUI(c) {
+  switch (c.action) {
+    case 'open_item': if (c.id) await openItem(c.id); break;
+    case 'open_session': if (c.id) await openSession(c.id); break;
+    case 'open_epic': if (c.id) { closeModal(); await showView('const', { id: c.id }); } break;
+    case 'show_focus': closeModal(); await showView('focus'); break;
+    case 'close_panel': if (S.drawer) closeDrawer(); break;
+    case 'select_workspace': {
+      const ok = c.workspace === 'all' || S.boot.workspaces.some((w) => w.id === c.workspace);
+      if (!ok) { toast('Unknown workspace ' + c.workspace, true); break; }
+      await selectWorkspace(c.workspace, c.workstream || '');
+      break;
+    }
+    case 'search': $('#search').value = c.q || ''; await doSearch(); break;
+    case 'notify': toast(String(c.text || '').slice(0, 300)); break;
+    case 'open_settings': openSettings(c.tab || 'workspaces'); break;
+    case 'new_session': openNewSession({ cwd: c.cwd || '', prompt: c.prompt || '', link: c.link_item || '' }); break;
+  }
+}
+
+// reportUI tells the server what this tab shows, so Claude can resolve "this".
+function reportUI() {
+  if (document.hidden) return;
+  const ep = location.hash.match(/^#epic=([^&]+)/);
+  const st = {
+    view: currentView() === 'const' ? 'epic map' : 'focus', epic: ep ? decodeURIComponent(ep[1]) : undefined,
+    workspace: S.ws, workspace_name: S.ws === 'all' ? 'All' : wsName(S.ws), workstream: S.stream || undefined,
+    panel: S.drawer ? { type: S.drawer.type, id: S.drawer.id, title: $('#drawer-title').textContent } : undefined,
+    dialog: $('#modal').hidden ? undefined : $('#modal-title').textContent,
+    search: $('#search').value || undefined,
+  };
+  const j = JSON.stringify(st);
+  if (j === reportUI.last && Date.now() - (reportUI.at || 0) < 60000) return;
+  reportUI.last = j; reportUI.at = Date.now();
+  fetch('/api/ui/state', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Tracker': '1' }, body: j }).catch(() => {});
 }
 
 // ---------------------------------------------------------------- queue actions
@@ -759,9 +804,11 @@ function connectEvents() {
     S.refetchTimer = setTimeout(() => {
       loadOverview();
       if (S.drawer?.type === 'session') refreshSession(false);
+      if (assistantOpen()) refreshAssistant(false);
       checkWorkEnvs();
     }, 250);
   };
+  es.addEventListener('ui', (e) => { try { runUI(JSON.parse(e.data)); } catch (err) { toast('Could not show that: ' + err.message, true); } });
   es.addEventListener('changed', onChange);
   es.addEventListener('hello', onChange); // reconnects: catch up on what changed meanwhile
   es.onerror = () => { if (es.readyState === EventSource.CLOSED) { S.es = null; setTimeout(connectEvents, 5000); } };
@@ -915,10 +962,15 @@ async function renderSettingsTab(tab) {
         <button class="btn" id="cl-hooks">${h.installed ? 'Reinstall hooks' : 'Install lifecycle hooks'}</button>
         ${h.installed ? '<button class="btn" id="cl-unhooks">Remove hooks</button>' : ''}
         <button class="btn danger" id="cl-clear">Clear cached session content</button></div>
+      <h3>Claude Code tools for this dashboard (MCP)</h3>
+      <p>The <strong>✦ Claude</strong> panel (key <kbd>c</kbd>) already has them. To use them from Claude Code in a terminal too, add the agent-tracker MCP server once:</p>
+      <div class="line" id="cl-mcp"><span class="faint">Loading…</span></div>
+      <p class="faint">Claude can then read your focus queue, tickets and agents, start and message agents (after asking you), and open things in this dashboard while it is open.</p>
       <p class="faint">Hooks add http handlers to your Claude user settings (a timestamped backup is written first). They only report lifecycle, permission and subagent events to this loopback dashboard; they never answer prompts and do not block Claude if the dashboard is down.</p>
       <h3>Capability matrix</h3>
       <table class="matrix"><thead><tr><th>Session type</th><th>Discovery</th><th>Live status</th><th>Read</th><th>Control</th><th>Browser handoff</th><th>Via</th></tr></thead>
       <tbody>${(c.matrix || []).map((m) => `<tr><th scope="row">${esc(m.type)}</th><td>${esc(m.discovery)}</td><td>${esc(m.status)}</td><td>${esc(m.read)}</td><td>${esc(m.control)}</td><td>${esc(m.handoff)}</td><td>${esc(m.via)}${m.notes ? `<br><span class="faint">${esc(m.notes)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`;
+    api('/api/mcp').then((m) => { const x = $('#cl-mcp'); if (x) x.innerHTML = `<code class="mono">${esc(m.command)}</code> <button class="small" data-copy="${esc(m.command)}">copy</button>`; }).catch(() => {});
     $('#cl-rescan').onclick = guard(async () => { await api('/api/claude/refresh', {}); await reboot(); again('claude'); });
     $('#cl-hooks').onclick = guard(async () => {
       if (!confirm('Add agent-tracker http hooks to your Claude user settings (~/.claude/settings.json)? A backup is written first.')) return;
@@ -954,7 +1006,7 @@ async function renderSettingsTab(tab) {
   } else if (tab === 'keys') {
     el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['j / k', 'Move selection in a list'],
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['r', 'Refresh all sources'],
-      ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session'], ['a', 'Agents: running and recent sessions']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+      ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session'], ['a', 'Agents: running and recent sessions'], ['c', 'Claude assistant panel']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
 }
 
@@ -1566,7 +1618,7 @@ $('#search').addEventListener('blur', () => setTimeout(closeSearch, 150));
 document.addEventListener('keydown', (e) => {
   if (e.target.id === 'composer-text' && consoleKey(e)) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-  if (e.key === 'Escape' && typing && e.target.closest('#drawer')) { e.target.blur(); return; } // keep the panel and what was typed
+  if (e.key === 'Escape' && typing && e.target.closest('#drawer, #assistant')) { e.target.blur(); return; } // keep the panel and what was typed
   if (e.key === 'Escape') { if (!$('#agents-pop').hidden) { toggleAgents(false); $('#btn-agents').focus(); } else if (!$('#modal').hidden) closeModal(); else if (S.drawer) closeDrawer(); return; }
   if (!$('#modal').hidden) {
     if (e.key === 'Tab') { // keep focus inside the dialog
@@ -1599,6 +1651,7 @@ document.addEventListener('keydown', (e) => {
     case 't': $('#btn-theme').click(); break;
     case ',': openSettings(); break;
     case 'n': openNewSession(); break;
+    case 'c': e.preventDefault(); toggleAssistant(); break;
     case '?': openSettings('keys'); break;
   }
 });

@@ -77,7 +77,7 @@ func (s *Server) peerHello(w http.ResponseWriter, r *http.Request, g core.PeerGr
 }
 
 func (s *Server) peerState(w http.ResponseWriter, r *http.Request, g core.PeerGrant) {
-	sessions, _ := s.App.Store.Sessions()
+	sessions, _ := s.App.ListedSessions()
 	now := time.Now()
 	st := claude.PeerState{Host: s.App.Claude.Host(), At: now, Sessions: []core.Session{}, Requests: []core.Request{}, Aliases: s.App.Claude.Aliases()}
 	for _, x := range sessions {
