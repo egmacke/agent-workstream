@@ -66,12 +66,13 @@ sha256() {
 	fi
 }
 
+# verify FILE SUMS NAME. POSIX sh has no local variables, so this reads its
+# arguments directly rather than assigning names the caller also uses.
 verify() {
-	archive=$1 sums=$2 name=$3
-	expected=$(awk -v want="$name" '$2 == want || $2 == "*" want { print $1 }' "$sums" | head -n 1)
-	[ -n "$expected" ] || die "$name is not listed in checksums.txt; refusing to install"
-	actual=$(sha256 "$archive")
-	[ "$expected" = "$actual" ] || die "checksum mismatch for $name
+	expected=$(awk -v want="$3" '$2 == want || $2 == "*" want { print $1 }' "$2" | head -n 1)
+	[ -n "$expected" ] || die "$3 is not listed in checksums.txt; refusing to install"
+	actual=$(sha256 "$1")
+	[ "$expected" = "$actual" ] || die "checksum mismatch for $3
   expected $expected
   actual   $actual
 The download is corrupt or has been tampered with. Nothing was installed."
@@ -104,7 +105,7 @@ log "Verifying checksum..."
 verify "$tmp/$archive" "$tmp/checksums.txt" "$archive"
 
 mkdir "$tmp/pkg"
-(cd "$tmp/pkg" && tar -xzf "../$archive") || die "could not unpack $archive"
+tar -xzf "$tmp/$archive" -C "$tmp/pkg" || die "could not unpack $archive"
 [ -f "$tmp/pkg/$NAME" ] && [ -f "$tmp/pkg/scripts/install.sh" ] || die "$archive is incomplete"
 
 # Read the terminal for the network password prompt even when piped into sh.
