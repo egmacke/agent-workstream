@@ -710,3 +710,9 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 .fx-nav::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
 .fx-nav:hover::-webkit-scrollbar-thumb, .fx-nav:focus-within::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--faint) 45%, transparent); }
 .fx-nav::-webkit-scrollbar-thumb:hover { background: var(--faint); }
+/* Empty space in the epics sidebar collapses or expands it. */
+@media (min-width: 901px) {
+  .fx-nav { cursor: pointer; }
+  .fx-nav .fx-epic, .fx-nav .fx-un { cursor: auto; }
+  .fx-nav .fx-epic button, .fx-nav .fx-un input, .fx-nav .fx-un label { cursor: pointer; }
+}

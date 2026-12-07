@@ -331,7 +331,13 @@ async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
   const b = t.closest('[data-epic],[data-fnav],[data-ffold],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
-  if (!b) return;
+  if (!b) {
+    // Wide screens: a click on the epics sidebar's empty space (not an epic,
+    // control or text you are selecting) collapses or expands it.
+    if (t.closest('.fx-nav') && !t.closest('.fx-epic, a, button, input, label, select, textarea')
+      && matchMedia('(min-width: 901px)').matches && !String(getSelection())) toggleEpicsFold();
+    return;
+  }
   const ds = b.dataset;
   if ('unassigned' in ds) {
     X.unassigned = b.checked;
