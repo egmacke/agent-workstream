@@ -470,6 +470,21 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .drawer-body, .modal-body, .agents-pop, .console, .search-results { overscroll-behavior: contain; }
 .fx-nav-top, .fx-nav-body { display: contents; }
 .fx-nav-tog { display: none; }
+/* Fold the epics column into a narrow bar (wide screens only). */
+.fx { transition: grid-template-columns .15s ease; }
+.fx.folded { grid-template-columns: 44px minmax(0, 1fr); gap: 20px; max-width: 1240px; }
+.fx-nav { position: relative; }
+.fx-fold { align-self: flex-end; border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 6px; width: 28px; height: 26px; cursor: pointer; font-size: 14px; line-height: 1; margin-bottom: 4px; }
+.fx-fold:hover { color: var(--text); background: var(--panel-2); }
+.fx-nav.folded { align-items: center; position: sticky; top: calc(var(--top-h, 53px) + 16px); }
+.fx-nav.folded .fx-fold { align-self: center; }
+.fx-nav.folded .fx-nav-top, .fx-nav.folded .fx-nav-body { display: none; }
+.fx-mini { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); width: 40px; max-height: calc(100vh - var(--top-h, 53px) - 80px); overflow-y: auto; }
+.fx-mini-e { width: 30px; height: 30px; flex: none; border: 0; border-radius: 6px; background: transparent; cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.fx-mini-e:hover { background: var(--panel-2); color: inherit; }
+.fx-mini-e[aria-pressed="true"] { background: var(--info-bg); color: var(--info); }
+.fx-mini-l { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 6px 0; }
+@media (prefers-reduced-motion: reduce) { .fx { transition: none; } }
 
 /* Touch: targets big enough for a thumb, nothing that needs hover. */
 @media (pointer: coarse) {
@@ -497,6 +512,13 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
    away so the steps come first. */
 @media (max-width: 900px) {
   .fx { gap: 14px; }
+  /* The column already folds above the steps here; no side bar. */
+  .fx.folded { grid-template-columns: minmax(0, 1fr); }
+  .fx-fold, .fx-mini { display: none; }
+  .fx-nav.folded { position: static; align-items: stretch; }
+  .fx-nav.folded .fx-nav-top { display: flex; }
+  .fx-nav.folded .fx-nav-body { display: flex; }
+  .fx-nav.folded:not(.open) .fx-nav-body { display: none; }
   .fx-nav-top { display: flex; gap: 8px; }
   .fx-all { flex: 1 1 0; min-width: 0; align-items: center; gap: 8px; }
   .fx-all, .fx-nav-tog { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }

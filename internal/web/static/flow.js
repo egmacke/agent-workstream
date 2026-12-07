@@ -40,7 +40,7 @@ export async function showView(view, opts = {}) {
 // the same control when it still exists.
 export async function refresh() {
   const a = document.activeElement, root = a?.closest?.('#focus-view, #const-view');
-  const keep = root && ['data-cnode', 'data-epic', 'data-blockers', 'data-back', 'data-ffilter', 'data-move', 'data-id', 'data-limit', 'data-unassigned']
+  const keep = root && ['data-cnode', 'data-epic', 'data-blockers', 'data-back', 'data-ffilter', 'data-move', 'data-id', 'data-limit', 'data-unassigned', 'data-ffold']
     .filter((k) => a.hasAttribute(k)).map((k) => `[${k}="${CSS.escape(a.getAttribute(k))}"]`).join('');
   const cls = root && a.classList[0] ? '.' + CSS.escape(a.classList[0]) : '';
   if (F.view === 'focus') await refreshFocus();
