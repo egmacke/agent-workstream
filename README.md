@@ -43,7 +43,7 @@ git clone https://github.com/egmacke/agent-workstream.git && cd agent-workstream
 ./scripts/install.sh --no-boot  # start at login instead of at boot
 ```
 
-Both take the same options. The network setting is chosen on the first install (on unless `--no-lan`) and kept on later runs unless you pass `--lan` or `--no-lan`.
+Both take the same options. The network setting is chosen on the first install (on unless `--no-lan`) and kept on later runs unless you pass `--lan` or `--no-lan`. The same goes for the peer listener, which pairs with other instances (on unless `--no-peer`; see [Other agent-workstream instances](#other-agent-workstream-instances-peers)).
 
 Then open <http://127.0.0.1:7788/> on the machine itself, or `https://<machine>:7788/` from another device (see [Network access](#network-access)).
 
@@ -411,7 +411,24 @@ A second agent-workstream, running as its own service on another machine, can be
 - **Freshness.** While a tab is open here, the dashboard follows the peer's change stream. Otherwise it polls every 60 s. When the peer becomes unreachable, its sessions show *stale* and cannot be controlled. Reconnection backs off from 5 s to 5 min. Session detail and transcripts are read from the peer when you open them.
 - **Idle cost** measured here with one peer configured: about 0.07% CPU on each side.
 
-**Pair two instances:**
+**Pair two instances with a PIN (recommended):**
+
+A first install turns the peer listener on (`0.0.0.0:7790`; `--no-peer` to opt out). An instance with the listener on a network address advertises itself on the local network with multicast DNS (service `_agent-workstream._tcp`), handled inside agent-workstream; no system mDNS daemon is needed.
+
+1. On one instance, open Settings → Remote and choose **Allow pairing** (or run `agent-workstream peer pairing --control`). It shows a 6-digit PIN for 5 minutes. Untick *may control sessions here* to give the other instance view access only.
+2. On the other instance, open Settings → Remote. It appears under **Nearby**. Choose **Pair…** and enter the PIN (or run `agent-workstream peer pair <name or host:port> <PIN> --control`). If it is not listed (another subnet, a VPN, or WSL with NAT networking), use *Pair by address*.
+3. Both instances now pin each other's certificate and mirror each other. Each dashboard shows the other's sessions and environments, and can start and control agents there if the other side allowed control. If one instance has no peer listener on a network address, the pairing is one way: it mirrors the other but is not mirrored.
+
+How the PIN is protected:
+
+- Being found grants nothing. The mDNS record carries the name, version, port, fingerprint and whether pairing is open, none of which is secret. `AGENT_WORKSTREAM_NO_DISCOVERY=1` stops advertising.
+- Outside a pairing window, unknown certificates are still refused during the TLS handshake. During one, they reach only the two pairing endpoints.
+- The PIN is never sent. The instances run SPAKE2 (RFC 9382) over edwards25519, bound to both TLS certificate fingerprints, so an eavesdropper learns nothing and a man in the middle with its own certificate cannot complete the exchange. Each attempt is one online guess.
+- The PIN works once: a successful pairing closes the window, and so do 3 attempts or 5 minutes. Opening a window, like any grant, is possible only on the loopback address, and the PIN is shown only there.
+- Revoke a paired instance under *Allowed to connect here*, and stop mirroring it under *Mirrored here*, as for instances added by fingerprint.
+- A firewall must let in TCP 7790 (peers) and UDP 5353 (mDNS) for discovery and pairing on the local network. WSL 2 passes multicast only with `networkingMode=mirrored` in `%UserProfile%\.wslconfig`; otherwise pair by address over a tunnel.
+
+**Pair two instances by fingerprint:**
 
 1. On the machine to be mirrored (the "box"), turn on the peer listener. Add `AGENT_WORKSTREAM_PEER_LISTEN=0.0.0.0:7790` to `~/.config/agent-workstream/env`, or use an address on a VPN such as Tailscale. Then restart the service.
 2. Print each instance's fingerprint by running `agent-workstream peer id` on both machines. Compare them over a channel you trust.
@@ -569,7 +586,7 @@ Tokens stored in plain text by earlier versions are sealed automatically at star
 - **Provider changes** are off per provider until you allow them, need an explicit confirmed action, are refused on conflicting state, and are audited (see [Changing Shortcut, GitHub and Notion](#changing-shortcut-github-and-notion)).
 - **Agent operations** apply only to sessions the dashboard registered and roots you approved. There is no general-purpose shell or command endpoint.
 - **Remote hosts** are reached only over SSH, which encrypts and authenticates the traffic. Host keys are checked and forwarding is disabled. The remote node runs a fixed set of operations, and the host can restrict it further with a forced command and `--roots`. SSH targets entered in the browser are validated against a strict character set, so they cannot inject ssh options or shell syntax.
-- **Peers** use mutual TLS 1.3 with both certificates pinned. The peer listener is off by default. It is the only thing that may bind a non-loopback address, and it serves only the peer API to allowed fingerprints. Peers are read-only unless granted control, and the owning instance re-checks every action.
+- **Peers** use mutual TLS 1.3 with both certificates pinned. The peer listener is on by default for a first install made with `scripts/install.sh` (`--no-peer` to opt out) and otherwise off. It is the only thing that may bind a non-loopback address, and it serves only the peer API to allowed fingerprints, plus the two pairing endpoints while a PIN is shown. Peers are read-only unless granted control, and the owning instance re-checks every action.
 - **Audit log.** Session starts, decisions, link changes, hook installs, secret updates and provider changes are recorded in the database `audit` table. Entries are kept for 30 days.
 - **Old history** is pruned once a day: sessions with no live evidence and no update for 30 days (with their requests and transcript), and tickets, PRs and records the provider dropped more than 30 days ago. Links you made or rejected are kept.
 

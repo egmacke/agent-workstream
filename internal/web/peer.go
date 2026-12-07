@@ -19,11 +19,13 @@ import (
 // ---- peer listener: other agent-workstream instances (mutual TLS) ----
 
 // PeerTLS returns the TLS configuration of the peer listener: TLS 1.3,
-// client certificate required and accepted only if it is granted here.
+// client certificate required and accepted only if it is granted here, or
+// while a pairing window is open (unknown certificates then reach only the
+// pairing endpoints; see peerAuth).
 func (s *Server) PeerTLS() *tls.Config {
 	return peer.ServerConfig(s.Peer, func(fp string) bool {
 		_, ok := s.App.Store.PeerGrant(fp)
-		return ok
+		return ok || s.PairingOpen()
 	})
 }
 
@@ -43,7 +45,19 @@ func (s *Server) PeerHandler() http.Handler {
 	mux.HandleFunc("POST /peer/v1/interrupt", s.peerAuth(true, s.peerSimple("interrupt")))
 	mux.HandleFunc("POST /peer/v1/close", s.peerAuth(true, s.peerSimple("close")))
 	mux.HandleFunc("POST /peer/v1/decide", s.peerAuth(true, s.peerDecide))
+	mux.HandleFunc("POST /peer/v1/pair/start", s.pairOnly(s.pairStart))
+	mux.HandleFunc("POST /peer/v1/pair/finish", s.pairOnly(s.pairFinish))
 	return mux
+}
+
+// pairOnly guards the pairing endpoints, which instances not yet allowed
+// may call: bodies are small and nothing is cached.
+func (s *Server) pairOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		w.Header().Set("Cache-Control", "no-store")
+		h(w, r)
+	}
 }
 
 func (s *Server) peerAuth(control bool, h func(http.ResponseWriter, *http.Request, core.PeerGrant)) http.HandlerFunc {

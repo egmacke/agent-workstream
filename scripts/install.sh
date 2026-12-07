@@ -6,6 +6,9 @@
 #   ./scripts/install.sh --no-boot  start at login instead of at boot (no linger)
 #   ./scripts/install.sh --no-lan   serve the UI on loopback only (default: also to the network, HTTPS + sign-in)
 #   ./scripts/install.sh --lan      serve the UI to the network too (the default on a first install)
+#   ./scripts/install.sh --peer     accept other instances on 0.0.0.0:7790 and advertise on the local network
+#                                   (mutual TLS; pairing needs a PIN shown here; the default on a first install)
+#   ./scripts/install.sh --no-peer  turn the peer listener off
 #   ./scripts/install.sh --no-dist  skip the builds for other platforms (copied to SSH hosts that need them)
 #   ./scripts/install.sh --upgrade  non-interactive reinstall over an existing install (used by agent-workstream upgrade)
 #
@@ -13,10 +16,10 @@
 # archive (see install.sh at the repository root) it installs the prebuilt
 # binary instead; builds for SSH hosts are then downloaded from the release
 # when a host needs one. Re-running keeps your network setting unless you pass
-# --lan or --no-lan.
+# --lan or --no-lan, and your peer setting unless you pass --peer or --no-peer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-DEMO=0; START=1; BOOT=1; LAN=; DIST=1; UPGRADE=0
+DEMO=0; START=1; BOOT=1; LAN=; PEER=; DIST=1; UPGRADE=0
 PREBUILT=0; [ -f ./agent-workstream ] && [ ! -f go.mod ] && PREBUILT=1
 for a in "$@"; do
   case "$a" in
@@ -25,6 +28,8 @@ for a in "$@"; do
     --no-boot) BOOT=0 ;;
     --lan) LAN=1 ;;
     --no-lan) LAN=0 ;;
+    --peer) PEER=1 ;;
+    --no-peer) PEER=0 ;;
     --no-dist) DIST=0 ;;
     --upgrade) UPGRADE=1 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
@@ -121,6 +126,7 @@ cp README.md "$DATA_DIR/README.md" 2>/dev/null || true
 ENV_FILE="$CFG_DIR/env"
 if [ ! -f "$ENV_FILE" ]; then
   [ -z "$LAN" ] && LAN=1
+  [ -z "$PEER" ] && PEER=1
   echo "==> Writing $ENV_FILE"
   P="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
   for b in "$NODE" "$CLAUDE" "$GH" "$STK"; do [ -n "$b" ] && P="$(dirname "$b"):$P"; done
@@ -137,7 +143,8 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "# ~/.config/agent-workstream/secret.key), keyring (desktop keyring) or auto. The"
     echo "# service starts at boot, before the desktop keyring is unlocked, so file is the default."
     echo "AGENT_WORKSTREAM_SECRETS=file"
-    echo "# Accept other agent-workstream instances (mutual TLS, only fingerprints you allow):"
+    echo "# Accept other agent-workstream instances (mutual TLS, only fingerprints you allow or pair"
+    echo "# with a PIN) and advertise this one on the local network (mDNS). Comment out to turn off."
     echo "#AGENT_WORKSTREAM_PEER_LISTEN=0.0.0.0:7790"
     echo "# ssh-agent for SSH environments (or use a dedicated, restricted key):"
     echo "#SSH_AUTH_SOCK=/run/user/$(id -u)/ssh-agent.socket"
@@ -163,6 +170,16 @@ else
   sed -i "s/^AGENT_WORKSTREAM_ADDR=0\.0\.0\.0:/AGENT_WORKSTREAM_ADDR=127.0.0.1:/" "$ENV_FILE"
 fi
 sed -i 's/^AGENT_WORKSTREAM_LAN_LISTEN=/#AGENT_WORKSTREAM_LAN_LISTEN=/' "$ENV_FILE"
+# Peer listener (other instances, pairing, local network discovery); kept unless --peer or --no-peer.
+if [ "$PEER" = 1 ] && ! grep -q '^AGENT_WORKSTREAM_PEER_LISTEN=' "$ENV_FILE"; then
+  if grep -q '^#AGENT_WORKSTREAM_PEER_LISTEN=' "$ENV_FILE"; then
+    sed -i 's/^#AGENT_WORKSTREAM_PEER_LISTEN=/AGENT_WORKSTREAM_PEER_LISTEN=/' "$ENV_FILE"
+  else
+    echo "AGENT_WORKSTREAM_PEER_LISTEN=0.0.0.0:7790" >> "$ENV_FILE"
+  fi
+elif [ "$PEER" = 0 ]; then
+  sed -i 's/^AGENT_WORKSTREAM_PEER_LISTEN=/#AGENT_WORKSTREAM_PEER_LISTEN=/' "$ENV_FILE"
+fi
 if [ "$DEMO" = 1 ]; then
   sed -i 's/^AGENT_WORKSTREAM_DEMO=.*/AGENT_WORKSTREAM_DEMO=1/' "$ENV_FILE"; grep -q '^AGENT_WORKSTREAM_DEMO=' "$ENV_FILE" || echo "AGENT_WORKSTREAM_DEMO=1" >> "$ENV_FILE"
 fi
@@ -201,6 +218,9 @@ if [ "$START" = 1 ]; then
   if [ "$BOOT" = 1 ]; then echo "    Starts at boot."; else echo "    Starts at login. To start at boot: loginctl enable-linger \"$USER\""; fi
   if [ "$LAN" = 1 ]; then
     echo "    Network: https://$(hostname):$PORT/ (password sign-in; self-signed certificate, fingerprint in Settings → Network access)"
+  fi
+  if grep -q '^AGENT_WORKSTREAM_PEER_LISTEN=' "$ENV_FILE"; then
+    echo "    Peers:   $(sed -n 's/^AGENT_WORKSTREAM_PEER_LISTEN=//p' "$ENV_FILE") (pair other instances in Settings → Remote, or: agent-workstream peer pairing)"
   fi
   echo "    Credentials: open the dashboard (a setup dialog appears) or run: agent-workstream setup"
 fi

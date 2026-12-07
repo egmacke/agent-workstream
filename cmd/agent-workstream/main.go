@@ -329,6 +329,7 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 			ErrorLog: slogStd(a.Log)}
 		go func() { errc <- ps.ServeTLS(pln, "", "") }()
 		a.Log.Info("peer listener (mutual TLS)", "addr", pln.Addr().String(), "fingerprint", srv.Peer.Fingerprint, "allowed", len(a.Store.PeerGrants()))
+		startDiscovery(ctx, srv, a, pln.Addr())
 	}
 	select {
 	case <-ctx.Done():
