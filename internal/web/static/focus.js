@@ -8,8 +8,7 @@
 // through CSSOM after render.
 
 let C; // helpers from app.js
-const X = { data: null, epic: '', filter: '', all: false, drag: '', unassigned: false, nav: false };
-const SHOW = 8;
+const X = { data: null, epic: '', filter: '', drag: '', unassigned: false, nav: false };
 const KIND = {
   need: { tag: 'Needs you', cls: 'need' },
   blocked: { tag: 'Unblocks', cls: 'blocked' },
@@ -151,7 +150,8 @@ function render() {
     return;
   }
   const steps = visibleSteps();
-  const shown = X.all ? steps : steps.slice(0, SHOW);
+  // Every step shows: a filter's count always matches its list.
+  const shown = steps;
   const s = d.summary, full = s.in_flight >= s.limit;
   const firstStart = shown.findIndex((x) => x.starts);
   const ep = X.epic ? d.epics.find((e) => e.id === X.epic) : null;
@@ -201,7 +201,6 @@ function render() {
       <p class="fx-sub faint">${X.filter ? 'Filtered. Choose All to see everything again.' : ep ? 'Same order as the full list, limited to this epic. Capacity counts all your work.' : 'Finish what is in flight, then clear blockers, then start new work. Mark a step done and the next one moves up.'}</p>
       ${rows.length ? `<ol class="fx-steps">${rows.join('')}</ol>` : X.filter === 'moving' ? '' : `<p class="empty">Nothing here needs you.${X.epic || X.filter ? ' <button type="button" class="linkish" data-ffilter="">Show all</button>' : ''}</p>`}
       ${!X.filter || X.filter === 'moving' ? movingList(d) : ''}
-      ${steps.length > SHOW ? `<button type="button" class="linkish fx-more" data-fmore>${X.all ? 'Show fewer' : `Show ${steps.length - SHOW} more`}</button>` : ''}
     </section></div>`;
   // Bar widths through CSSOM (CSP forbids style attributes).
   $$('[data-w]', el).forEach((b) => { b.style.flexGrow = b.dataset.w; });
@@ -310,7 +309,7 @@ function stepRow(st, n, now, below, last) {
 async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
-  const b = t.closest('[data-epic],[data-fnav],[data-ffilter],[data-fmore],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
+  const b = t.closest('[data-epic],[data-fnav],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
   if (!b) return;
   const ds = b.dataset;
   if ('unassigned' in ds) {
@@ -322,9 +321,8 @@ async function onClick(e) {
   }
   // Small screens fold the epic list away (CSS); it closes again once an epic is chosen.
   if ('fnav' in ds) { X.nav = !X.nav; render(); $('#focus-view [data-fnav]')?.focus(); return; }
-  if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.all = false; X.nav = false; render(); ($$(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`).find((x) => x.offsetParent) || $('#focus-view .fx-scope [data-epic]'))?.focus(); return; }
+  if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.nav = false; render(); ($$(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`).find((x) => x.offsetParent) || $('#focus-view .fx-scope [data-epic]'))?.focus(); return; }
   if ('ffilter' in ds) { X.filter = X.filter === ds.ffilter ? '' : ds.ffilter; render(); $(`#focus-view .fx-filters [data-ffilter="${ds.ffilter}"]`)?.focus(); return; }
-  if ('fmore' in ds) { X.all = !X.all; render(); return; }
   if (ds.fitem) { C.openItem(ds.fitem); return; }
   if (ds.fsess) { C.openSession(ds.fsess); return; }
   if ('fsync' in ds) { b.disabled = true; b.textContent = 'Refreshing…'; C.syncNow(); return; }

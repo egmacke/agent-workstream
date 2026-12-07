@@ -328,7 +328,6 @@ div.fx-stat { cursor: default; }
 .fx-gate-h span { flex: 1; border-top: 2px dashed var(--warn); }
 .fx-gate p { margin: 10px 0 0; font-size: 14.5px; }
 .fx-limit { display: flex; align-items: center; gap: 10.5px; margin-top: 10px; font-size: 14px; color: var(--muted); }
-.fx-more { margin-left: 55px; }
 .linkish { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; }
 .linkish:hover { text-decoration: underline; }
 
@@ -485,7 +484,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .ws-tabs button, .agents-btn, .fx-sess, .fx-filters button { min-height: 40px; }
   .chip, .fx-agent { min-height: 32px; }
   .tabs button, .agents-row, .fx-mv, .fitem, .fx-all, .fx-nav-tog { min-height: 44px; }
-  .fx-upd .linkish, .fx-more, .empty .linkish { padding: 8px 0; }
+  .fx-upd .linkish, .empty .linkish { padding: 8px 0; }
   .sd-more > summary, .sd-rc > summary, .ck-rest > summary, .setup details.oauth summary { padding-top: 8px; padding-bottom: 8px; }
   .fx-move { padding-top: 2px; gap: 8px; }
   /* Dragging needs a mouse; the arrow buttons do the same job. */
@@ -585,7 +584,6 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .fx-title { overflow-wrap: anywhere; }
   .fx-gate { padding-bottom: 18px; }
   .fx-limit { flex-wrap: wrap; }
-  .fx-more { margin-left: 40px; }
   .fx-mv-t { white-space: normal; }
 
   /* Drawer */
