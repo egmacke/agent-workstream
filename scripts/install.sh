@@ -103,7 +103,12 @@ cp bridge/bridge.mjs bridge/package.json "$DATA_DIR/bridge.new/"
 if [ -n "$NODE" ]; then
   NPM="$(dirname "$NODE")/npm"; [ -x "$NPM" ] || NPM="$(command -v npm || true)"
   if [ -n "$NPM" ]; then
-    (cd "$DATA_DIR/bridge.new" && "$NPM" ci --omit=optional --no-audit --no-fund --loglevel=error 2>/dev/null || "$NPM" install --omit=optional --no-audit --no-fund --loglevel=error)
+    (
+      cd "$DATA_DIR/bridge.new"
+      if ! "$NPM" ci --omit=optional --no-audit --no-fund --loglevel=error 2>/dev/null; then
+        "$NPM" install --omit=optional --no-audit --no-fund --loglevel=error
+      fi
+    )
     rm -rf "$DATA_DIR/bridge"; mv "$DATA_DIR/bridge.new" "$DATA_DIR/bridge"
   else
     echo "    npm not found: dashboard control of Claude sessions will be unavailable (discovery still works)"
