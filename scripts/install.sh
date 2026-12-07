@@ -5,17 +5,28 @@
 #   ./scripts/install.sh --no-start install files only
 #   ./scripts/install.sh --no-boot  start at login instead of at boot (no linger)
 #   ./scripts/install.sh --no-lan   serve the UI on loopback only (default: also to the network, HTTPS + sign-in)
+#   ./scripts/install.sh --lan      serve the UI to the network too (the default on a first install)
 #   ./scripts/install.sh --no-dist  skip the builds for other platforms (copied to SSH hosts that need them)
+#   ./scripts/install.sh --upgrade  non-interactive reinstall over an existing install (used by agent-tracker upgrade)
+#
+# Run from a source checkout it builds with Go. Run from an unpacked release
+# archive (see install.sh at the repository root) it installs the prebuilt
+# binary instead; builds for SSH hosts are then downloaded from the release
+# when a host needs one. Re-running keeps your network setting unless you pass
+# --lan or --no-lan.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-DEMO=0; START=1; BOOT=1; LAN=1; DIST=1
+DEMO=0; START=1; BOOT=1; LAN=; DIST=1; UPGRADE=0
+PREBUILT=0; [ -f ./agent-tracker ] && [ ! -f go.mod ] && PREBUILT=1
 for a in "$@"; do
   case "$a" in
     --demo) DEMO=1 ;;
     --no-start) START=0 ;;
     --no-boot) BOOT=0 ;;
+    --lan) LAN=1 ;;
     --no-lan) LAN=0 ;;
     --no-dist) DIST=0 ;;
+    --upgrade) UPGRADE=1 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -26,27 +37,37 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$BIN_DIR" "$CFG_DIR" "$DATA_DIR" "$UNIT_DIR"
 chmod 700 "$CFG_DIR" "$DATA_DIR"
 
-echo "==> Building"
-command -v go >/dev/null || { echo "Go 1.23+ is required to build (https://go.dev/dl/)" >&2; exit 1; }
-VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_DIR/agent-tracker.new" ./cmd/agent-tracker
-mv "$BIN_DIR/agent-tracker.new" "$BIN_DIR/agent-tracker"
+if [ "$PREBUILT" = 1 ]; then
+  echo "==> Installing agent-tracker $(./agent-tracker version)"
+  cp ./agent-tracker "$BIN_DIR/agent-tracker.new"
+  chmod 0755 "$BIN_DIR/agent-tracker.new"
+  mv "$BIN_DIR/agent-tracker.new" "$BIN_DIR/agent-tracker"
+  # Builds for SSH hosts come from the release now; drop any left by an
+  # earlier install so a host never gets an older version.
+  rm -rf "$DATA_DIR/dist"
+else
+  echo "==> Building"
+  command -v go >/dev/null || { echo "Go 1.23+ is required to build (https://go.dev/dl/)" >&2; exit 1; }
+  VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+  CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_DIR/agent-tracker.new" ./cmd/agent-tracker
+  mv "$BIN_DIR/agent-tracker.new" "$BIN_DIR/agent-tracker"
 
-if [ "$DIST" = 1 ]; then
-  # The dashboard installs and updates agent-tracker on SSH hosts by itself;
-  # these builds serve hosts whose OS or architecture differs from this one.
-  echo "==> Building for other platforms (SSH hosts)"
-  mkdir -p "$DATA_DIR/dist"
-  SELF="$(go env GOOS)/$(go env GOARCH)"
-  for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-    [ "$t" = "$SELF" ] && continue
-    out="$DATA_DIR/dist/agent-tracker-${t%/*}-${t#*/}"
-    if GOOS="${t%/*}" GOARCH="${t#*/}" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$out.new" ./cmd/agent-tracker; then
-      mv "$out.new" "$out"
-    else
-      echo "    $t: build failed (hosts on $t need agent-tracker remote setup --binary)"
-    fi
-  done
+  if [ "$DIST" = 1 ]; then
+    # The dashboard installs and updates agent-tracker on SSH hosts by itself;
+    # these builds serve hosts whose OS or architecture differs from this one.
+    echo "==> Building for other platforms (SSH hosts)"
+    mkdir -p "$DATA_DIR/dist"
+    SELF="$(go env GOOS)/$(go env GOARCH)"
+    for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+      [ "$t" = "$SELF" ] && continue
+      out="$DATA_DIR/dist/agent-tracker-${t%/*}-${t#*/}"
+      if GOOS="${t%/*}" GOARCH="${t#*/}" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$out.new" ./cmd/agent-tracker; then
+        mv "$out.new" "$out"
+      else
+        echo "    $t: build failed (hosts on $t need agent-tracker remote setup --binary)"
+      fi
+    done
+  fi
 fi
 
 NODE="$(command -v node || true)"
@@ -76,6 +97,7 @@ cp README.md "$DATA_DIR/README.md" 2>/dev/null || true
 
 ENV_FILE="$CFG_DIR/env"
 if [ ! -f "$ENV_FILE" ]; then
+  [ -z "$LAN" ] && LAN=1
   echo "==> Writing $ENV_FILE"
   P="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
   for b in "$NODE" "$CLAUDE" "$GH" "$STK"; do [ -n "$b" ] && P="$(dirname "$b"):$P"; done
@@ -110,7 +132,9 @@ if [ "$BOOT" = 1 ] && ! grep -q '^AGENT_TRACKER_SECRETS=' "$ENV_FILE"; then
 fi
 # Network access (HTTPS + password sign-in on the same port); kept in step with --no-lan.
 PORT="$(sed -n 's/^AGENT_TRACKER_ADDR=.*://p' "$ENV_FILE")"; PORT="${PORT:-7788}"
-if [ "$LAN" = 1 ]; then
+if [ -z "$LAN" ]; then
+  case "$(sed -n 's/^AGENT_TRACKER_ADDR=//p' "$ENV_FILE")" in 127.*|localhost:*|\[::1\]:*) LAN=0 ;; *) LAN=1 ;; esac
+elif [ "$LAN" = 1 ]; then
   sed -i "s/^AGENT_TRACKER_ADDR=127\.0\.0\.1:/AGENT_TRACKER_ADDR=0.0.0.0:/" "$ENV_FILE"
 else
   sed -i "s/^AGENT_TRACKER_ADDR=0\.0\.0\.0:/AGENT_TRACKER_ADDR=127.0.0.1:/" "$ENV_FILE"
@@ -127,7 +151,7 @@ systemctl --user daemon-reload
 echo "==> Checking dependencies as the service sees them (non-interactive)"
 systemd-run --user --wait --pipe --quiet -p EnvironmentFile="$ENV_FILE" "$BIN_DIR/agent-tracker" doctor || echo "    (doctor reported problems; see above)"
 
-if [ "$LAN" = 1 ]; then
+if [ "$LAN" = 1 ] && [ "$UPGRADE" = 0 ]; then
   if [ -t 0 ] && ! "$BIN_DIR/agent-tracker" web-password --check 2>/dev/null; then
     echo "==> Set the password for network access to the dashboard"
     "$BIN_DIR/agent-tracker" web-password || echo "    (skipped: set it later with agent-tracker web-password)"

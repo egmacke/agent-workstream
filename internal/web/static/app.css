@@ -649,6 +649,8 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 /* ---------------------------------------------------------------- assistant panel */
 :root { --as-w: 400px; --as-h: 42vh; }
 .assistant-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--accent); color: var(--accent); background: var(--panel); border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.update-btn { border: 1px solid var(--ok, #2e8540); color: var(--ok, #2e8540); background: var(--panel); border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.update-btn:hover { background: var(--ok, #2e8540); color: #fff; }
 .assistant-btn[aria-expanded="true"] { background: var(--accent); color: #fff; }
 .assistant { position: fixed; z-index: 16; background: var(--panel); display: flex; flex-direction: column; box-shadow: 0 0 24px rgb(0 0 0 / .1); }
 .as-dock-right .assistant { top: var(--top-h, 53px); right: 0; bottom: 0; width: var(--as-w); border-left: 1px solid var(--line); }

@@ -860,6 +860,7 @@ function connectEvents() {
   };
   es.addEventListener('ui', (e) => { try { runUI(JSON.parse(e.data)); } catch (err) { toast('Could not show that: ' + err.message, true); } });
   es.addEventListener('changed', onChange);
+  es.addEventListener('update', () => loadUpdate());
   es.addEventListener('hello', onChange); // reconnects: catch up on what changed meanwhile
   es.onerror = () => { if (es.readyState === EventSource.CLOSED) { S.es = null; setTimeout(connectEvents, 5000); } };
 }
@@ -912,7 +913,7 @@ const splitLines = (s) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
 
 async function openSettings(tab = 'workspaces') {
   S.boot = await api('/api/bootstrap');
-  const tabs = [['workspaces', 'Workspaces'], ['checkouts', 'Checkouts'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['remote', 'Remote'], ['network', 'Network access'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
+  const tabs = [['workspaces', 'Workspaces'], ['checkouts', 'Checkouts'], ['workstreams', 'Workstreams'], ['claude', 'Claude'], ['remote', 'Remote'], ['network', 'Network access'], ['updates', 'Updates'], ['diag', 'Diagnostics'], ['keys', 'Keyboard']];
   openModal('Settings', `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div><div id="settings-body"></div>`);
   renderSettingsTab(tab);
 }
@@ -1049,6 +1050,8 @@ async function renderSettingsTab(tab) {
       if ($('#net-pw1').value !== $('#net-pw2').value) { toast('The passwords differ', true); return; }
       try { await api('/api/web-password', { password: $('#net-pw1').value }); toast('Password set'); await reboot(); again('network'); } catch (err) { toast(err.message, true); }
     });
+  } else if (tab === 'updates') {
+    renderUpdates(el);
   } else if (tab === 'diag') {
     let d;
     try { d = await api('/api/diagnostics'); } catch (e) { d = { error: e.message }; }
@@ -1059,6 +1062,58 @@ async function renderSettingsTab(tab) {
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['r', 'Refresh all sources'],
       ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session'], ['a', 'Agents: running and recent sessions'], ['c', 'Claude assistant: open, or jump to its input; again to close'], ['e', 'Collapse or expand the epics bar']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
+}
+
+// ---------------------------------------------------------------- updates
+// The service checks for releases every few hours; the header shows a button
+// when a newer one is out, and Settings → Updates installs it.
+async function loadUpdate() {
+  try { S.update = await api('/api/update'); } catch { return; }
+  const u = S.update, b = $('#btn-update');
+  b.hidden = !u.available || !!S.updating;
+  b.textContent = `Update to ${u.latest}`;
+  if (S.settingsTab === 'updates' && !$('#modal').hidden) again('updates');
+}
+
+function renderUpdates(el) {
+  const u = S.update || {};
+  const when = u.checked_at ? ago(u.checked_at) : 'not yet';
+  let state;
+  if (S.updating) state = `<p><span class="spin" aria-hidden="true"></span> Installing ${esc(S.updating)}… the dashboard restarts and reloads by itself.</p>`;
+  else if (!u.release) state = `<p>This is a source build (<span class="mono">${esc(u.current || '')}</span>), so it is not offered releases. Update it with <span class="mono">git pull && ./scripts/install.sh</span>, or switch to releases with <span class="mono">agent-tracker upgrade</span>.</p>`;
+  else if (u.available) state = `<p><b>${esc(u.latest)}</b> is available. You have ${esc(u.current)}. <a href="${esc(u.url)}" target="_blank" rel="noopener">Release notes</a></p>
+    <p><button class="btn primary" id="up-install">Install ${esc(u.latest)}</button> <span class="faint">Downloads the release, checks its checksum and restarts the service. Settings and data are kept.</span></p>`;
+  else if (u.latest) state = `<p>You have the latest release, <b>${esc(u.current)}</b>.</p>`;
+  else state = `<p>Version <b>${esc(u.current || '')}</b>.</p>`;
+  el.innerHTML = `${state}
+    <dl class="kv"><dt>Automatic checks</dt><dd>${u.enabled ? 'every 6 hours' : 'off (AGENT_TRACKER_NO_UPDATE_CHECK is set)'}</dd>
+    <dt>Last checked</dt><dd>${esc(when)}${u.error ? ` · <span class="err">${esc(u.error)}</span>` : ''}</dd></dl>
+    ${u.release ? '<p><button class="small" id="up-check">Check now</button></p>' : ''}
+    <p class="faint">From a terminal: <span class="mono">agent-tracker upgrade --check</span> and <span class="mono">agent-tracker upgrade</span>.</p>`;
+  $('#up-check') && ($('#up-check').onclick = guard(async () => {
+    $('#up-check').disabled = true;
+    S.update = await api('/api/update/check', {});
+    loadUpdate(); again('updates');
+  }));
+  $('#up-install') && ($('#up-install').onclick = guard(async () => installUpdate(u.latest)));
+}
+
+async function installUpdate(tag) {
+  const r = await api('/api/update/install', { version: tag });
+  S.updating = tag;
+  $('#btn-update').hidden = true;
+  again('updates');
+  toast(`Installing ${tag}…`);
+  const until = Date.now() + 5 * 60 * 1000;
+  const poll = async () => {
+    try {
+      const u = await api('/api/update');
+      if (u.current === tag) { toast(`Updated to ${tag}`); setTimeout(() => location.reload(), 800); return; }
+    } catch { /* restarting */ }
+    if (Date.now() > until) { S.updating = ''; again('updates'); toast(`The update has not finished after 5 minutes. See ${r.log}`, true); return; }
+    setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 3000);
 }
 
 // ---------------------------------------------------------------- checkouts
@@ -1661,6 +1716,7 @@ setWide((() => { try { return localStorage.getItem('drawer.wide') === '1'; } cat
 $('#modal-close').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 $('#btn-settings').onclick = () => openSettings();
+$('#btn-update').onclick = () => openSettings('updates');
 $('#btn-theme').onclick = () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; applyTheme(next); api('/api/settings', { theme: next }).catch(() => {}); };
 $('#btn-refresh').onclick = () => syncNow();
 $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
@@ -1715,6 +1771,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 boot().then(() => {
+  loadUpdate();
   const m = location.hash.match(/[#&](item|session)=([^&]+)/);
   if (m) (m[1] === 'item' ? openItem : openSession)(decodeURIComponent(m[2]), false);
 }).catch((e) => banner('Failed to start: ' + e.message));

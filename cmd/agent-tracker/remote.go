@@ -131,7 +131,7 @@ func remoteCmd(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	res, err := claude.Provision(ctx, t, claude.ProvisionOptions{
-		SSHPath: sshPath, Binary: *binary, DistDir: p["dist"], BridgeDir: p["bridge"], NodePath: nodePath(), NoBridge: *noBridge,
+		SSHPath: sshPath, Binary: *binary, DistDir: p["dist"], BridgeDir: p["bridge"], NodePath: nodePath(), NoBridge: *noBridge, Version: version,
 		Progress: func(s string) { fmt.Printf("==> %s\n", s) },
 	})
 	if err != nil {

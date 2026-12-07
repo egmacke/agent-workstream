@@ -26,6 +26,7 @@ import (
 	"github.com/egmacke/agent-tracker/internal/connectors"
 	"github.com/egmacke/agent-tracker/internal/core"
 	"github.com/egmacke/agent-tracker/internal/peer"
+	"github.com/egmacke/agent-tracker/internal/update"
 )
 
 //go:embed static
@@ -42,6 +43,8 @@ type Server struct {
 	// SelfExe is this program, started as the assistant's MCP server.
 	SelfExe string
 	Version string
+	// Updates watches for newer releases; nil turns the feature off.
+	Updates *update.Checker
 	Paths   map[string]string
 	Started time.Time
 	// Peer is this instance's TLS identity for other agent-tracker instances.
@@ -122,6 +125,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	get("/api/diagnostics", s.diagnostics)
 	get("/api/hooks/snippet", s.hookSnippet)
 	get("/api/peers", s.peersInfo)
+	get("/api/update", s.updateStatus)
 	get("/api/item/actions", s.itemActions)
 	get("/api/oauth/github/status", s.githubLoginStatus)
 	get("/api/oauth/notion/redirect-uri", s.notionRedirectURI)
@@ -129,6 +133,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	get("/oauth/shortcut/callback", s.shortcutCallback)
 
 	post("/api/select", s.selectWS)
+	post("/api/update/check", s.updateCheck)
+	post("/api/update/install", s.updateInstall)
 	post("/api/settings", s.settings)
 	post("/api/workspaces", s.saveWorkspace)
 	post("/api/workspaces/delete", s.deleteWorkspace)

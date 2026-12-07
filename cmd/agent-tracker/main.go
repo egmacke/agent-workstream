@@ -26,6 +26,7 @@ import (
 	"github.com/egmacke/agent-tracker/internal/core"
 	"github.com/egmacke/agent-tracker/internal/peer"
 	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-tracker/internal/update"
 	"github.com/egmacke/agent-tracker/internal/vault"
 	"github.com/egmacke/agent-tracker/internal/web"
 )
@@ -62,10 +63,12 @@ func main() {
 		for _, k := range []string{"config", "data", "db", "bridge", "env"} {
 			fmt.Printf("%-7s %s\n", k, p[k])
 		}
+	case "upgrade":
+		os.Exit(upgradeCmd(args))
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|web-password|mcp|bench|doctor|paths|version|node|remote|peer] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|web-password|mcp|upgrade|bench|doctor|paths|version|node|remote|peer] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -239,6 +242,10 @@ func build(o options) (*web.Server, *app.App, error) {
 	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
 	srv := &web.Server{App: a, Log: log, Addr: o.addr, HookToken: tok, APIToken: apiTok, SelfExe: self, Version: version, Paths: paths, Started: time.Now(),
 		Peer: ident, PeerError: identErr, PeerListen: o.peerListen}
+	if !o.bench && o.db == "" {
+		srv.Updates = update.New(version, releaseSource(), os.Getenv(update.EnvDisable) == "")
+		srv.Updates.OnChange = func() { a.Hub.Broadcast("update") }
+	}
 	return srv, a, nil
 }
 
@@ -275,6 +282,9 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	}
 	go a.Claude.Run(ctx)
 	go a.RunSync(ctx)
+	if srv.Updates != nil {
+		go srv.Updates.Run(ctx)
+	}
 	go func() {
 		time.Sleep(3 * time.Second)
 		a.Prewarm()

@@ -5,3 +5,4 @@
 *.db-shm
 /.scratch-*/
 .claude/worktrees/
+/dist/

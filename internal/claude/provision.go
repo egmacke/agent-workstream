@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/release"
 )
 
 // Provisioning installs or updates `agent-tracker node` on an SSH host from
@@ -49,6 +50,9 @@ type ProvisionOptions struct {
 	BridgeDir string
 	// NodePath is the local node, copied when the host has none.
 	NodePath string
+	// Version is this build's version. For a published release, a build for
+	// another platform missing from DistDir is downloaded from that release.
+	Version  string
 	NoBridge bool
 	Progress func(string)
 }
@@ -218,9 +222,14 @@ func pickBinary(o ProvisionOptions, goos, goarch string) (string, error) {
 		return os.Executable()
 	}
 	if o.DistDir != "" {
-		p := filepath.Join(o.DistDir, "agent-tracker-"+goos+"-"+goarch)
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			return p, nil
+		name := "agent-tracker-" + goos + "-" + goarch
+		for _, p := range []string{filepath.Join(o.DistDir, name+"-"+o.Version), filepath.Join(o.DistDir, name)} {
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				return p, nil
+			}
+		}
+		if release.IsReleaseTag(o.Version) {
+			return fetchRelease(o, goos, goarch)
 		}
 	}
 	return "", fmt.Errorf("the host is %s/%s and no agent-tracker build for it was found in %s; rerun ./scripts/install.sh (it builds linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64) or build one: GOOS=%s GOARCH=%s CGO_ENABLED=0 go build -o agent-tracker-%s-%s ./cmd/agent-tracker",
@@ -545,4 +554,34 @@ func MissingNode(msg string) bool {
 	return strings.Contains(m, "exit status 127") || strings.Contains(m, "command not found") ||
 		strings.Contains(m, "flag provided but not defined") || // an older agent-tracker
 		(strings.Contains(m, "agent-tracker") && strings.Contains(m, "no such file or directory"))
+}
+
+// fetchRelease downloads this release's build for another platform into
+// DistDir, named with the version so an upgrade never reuses a stale build.
+func fetchRelease(o ProvisionOptions, goos, goarch string) (string, error) {
+	platform, err := release.PlatformOf(goos, goarch)
+	if err != nil {
+		return "", err
+	}
+	if o.Progress != nil {
+		o.Progress("downloading agent-tracker " + o.Version + " for " + goos + "/" + goarch)
+	}
+	if err := os.MkdirAll(o.DistDir, 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(o.DistDir, ".fetch-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if err := (release.Source{BaseURL: os.Getenv("AGENT_TRACKER_UPDATE_BASE_URL")}).Fetch(ctx, o.Version, platform, tmp); err != nil {
+		return "", fmt.Errorf("no local build for %s/%s, and downloading release %s failed: %w", goos, goarch, o.Version, err)
+	}
+	dst := filepath.Join(o.DistDir, "agent-tracker-"+goos+"-"+goarch+"-"+o.Version)
+	if err := os.Rename(filepath.Join(tmp, release.BinaryName), dst); err != nil {
+		return "", err
+	}
+	return dst, nil
 }

@@ -1,0 +1,78 @@
+# Builds the prebuilt linux and darwin archives for a tag and attaches them to
+# that tag's GitHub release.
+#
+# Normally called by the release-please workflow the moment it cuts a tag. It
+# is a separate, reusable workflow rather than a job in that one so a release
+# whose build failed can be retried on its own, from the Actions tab, without
+# re-running release-please.
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag to build.
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and attach artifacts to, e.g. v0.1.0."
+        required: true
+        type: string
+  # A tag pushed by hand still builds. release-please's own tags do not reach
+  # here -- GitHub does not start workflows from pushes made with GITHUB_TOKEN
+  # -- so this cannot double-build a release-please release.
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+
+      # A tag that cannot pass its own tests must not produce binaries: once a
+      # release archive has been downloaded it cannot be taken back.
+      - run: make lint
+      - run: make test
+
+      - name: Build release archives
+        run: make dist VERSION="$TAG"
+
+      # Records who built these archives, from which commit and which workflow,
+      # signed with GitHub's keyless OIDC identity. Verify with:
+      #   gh attestation verify agent-tracker_<tag>_<os>_<arch>.tar.gz --repo egmacke/agent-workstream
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.tar.gz
+
+      # Uploading rather than creating leaves the release notes release-please
+      # wrote untouched. The create is only for a tag pushed by hand, which has
+      # no release behind it yet.
+      - name: Publish archives
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber

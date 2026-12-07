@@ -27,7 +27,7 @@ type InstallStatus struct {
 const autoInstallEvery = 15 * time.Minute
 
 func (m *Manager) provisionOptions() ProvisionOptions {
-	return ProvisionOptions{SSHPath: m.cfg.SSHPath, DistDir: m.cfg.DistDir, BridgeDir: m.cfg.BridgeDir, NodePath: m.cfg.NodePath}
+	return ProvisionOptions{SSHPath: m.cfg.SSHPath, DistDir: m.cfg.DistDir, BridgeDir: m.cfg.BridgeDir, NodePath: m.cfg.NodePath, Version: m.cfg.Version}
 }
 
 // InstallRemote installs or updates agent-tracker on an SSH environment's
