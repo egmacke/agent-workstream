@@ -211,6 +211,7 @@ Your manual links and rejections are preserved across syncs. In the All workspac
 | `t` | Toggle theme |
 | `n` | New Claude session |
 | `c` | Claude assistant: open it (cursor in its input), or jump to its input when open |
+| `e` | Collapse or expand the epics bar (Focus view) |
 | `?` | Keyboard help |
 | `Esc` | Close |
 

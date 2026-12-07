@@ -56,6 +56,14 @@ export function initFocus(ctx) {
   if (!localStorage.getItem('focus.v2')) { localStorage.removeItem('focus.skip'); localStorage.setItem('focus.v2', '1'); }
 }
 
+// toggleEpicsFold folds the epics column into a bar, or expands it (key e).
+export function toggleEpicsFold() {
+  if (!X.data || $('#focus-view').hidden) return;
+  X.fold = !X.fold;
+  localStorage.setItem('focus.fold', X.fold ? '1' : '0');
+  render();
+}
+
 export async function refreshFocus() {
   const ws = C.ws(), seq = (X.seq = (X.seq || 0) + 1);
   let d;
@@ -188,11 +196,12 @@ function render() {
 
   // Folded (wide screens): the column becomes a narrow bar with each epic's
   // rank, so you can still switch epic; the steps get the room.
-  const mini = d.epics.map((e, i) => `<button type="button" class="fx-mini-e" data-epic="${esc(e.id)}" aria-pressed="${X.epic === e.id}" title="${esc(e.title)} · ${e.counts.need} need you · ${e.open} open">${i + 1}</button>`).join('');
+  const mini = d.epics.map((e, i) => `<button type="button" class="fx-mini-e" data-epic="${esc(e.id)}" aria-pressed="${X.epic === e.id}" title="#${i + 1} ${esc(e.title)} · ${e.counts.need} need you · ${e.open} open"><span class="fx-mini-c">${esc(e.short || i + 1)}</span>${e.counts.need ? `<span class="fx-mini-b" aria-label="${e.counts.need} need you">${e.counts.need}</span>` : ''}</button>`).join('');
   el.innerHTML = `<div class="fx${X.fold ? ' folded' : ''}">
     <nav class="fx-nav${X.nav ? ' open' : ''}${X.fold ? ' folded' : ''}" aria-label="Epics">
-      <button type="button" class="fx-fold" data-ffold aria-expanded="${!X.fold}" aria-controls="fx-nav-body" title="${X.fold ? 'Show the epics column' : 'Fold the epics column into a bar'}" aria-label="${X.fold ? 'Show epics' : 'Fold epics'}">${X.fold ? '»' : '«'}</button>
-      ${X.fold ? `<div class="fx-mini" role="group" aria-label="Epics by priority"><button type="button" class="fx-mini-e all" data-epic="" aria-pressed="${!X.epic}" title="All epics">∗</button>${mini}<span class="fx-mini-l" aria-hidden="true">Epics</span></div>` : ''}
+      <div class="fx-nav-head">${X.fold ? '' : `<span class="fx-nav-title">Epics</span><span class="fx-n">${d.epics.length}</span>`}
+        <button type="button" class="fx-fold" data-ffold aria-expanded="${!X.fold}" aria-controls="fx-nav-body" title="${X.fold ? 'Expand epics (e)' : 'Collapse epics to a bar (e)'}" aria-label="${X.fold ? 'Expand epics' : 'Collapse epics'}"><span aria-hidden="true">${X.fold ? '⇥' : '⇤'}</span></button></div>
+      ${X.fold ? `<div class="fx-mini" role="group" aria-label="Epics by priority"><button type="button" class="fx-mini-e all" data-epic="" aria-pressed="${!X.epic}" title="All epics · ${d.steps.length} steps"><span class="fx-mini-c">All</span></button>${mini}</div>` : ''}
       <div class="fx-nav-top"><button type="button" class="fx-all" data-epic="" aria-pressed="${!X.epic}"><span>All epics</span><span class="fx-n">${d.steps.length} steps</span></button>
         <button type="button" class="fx-nav-tog" data-fnav aria-expanded="${X.nav}" aria-controls="fx-nav-body">Epics and priority <span class="fx-n">${d.epics.length}</span><span class="fx-caret" aria-hidden="true">▾</span></button></div>
       <div class="fx-nav-body" id="fx-nav-body">
@@ -230,7 +239,7 @@ function epicRow(e, i) {
     <span class="fx-handle" aria-hidden="true" title="Drag to reorder"><span class="fx-grip">⋮⋮</span><span class="fx-rank">${i + 1}</span></span>
     <div class="fx-epic-b">
       <button type="button" class="fx-epic-pick" data-epic="${esc(e.id)}" aria-pressed="${on}">
-        <span class="fx-epic-t"><span class="fx-epic-n">${esc(e.title)}</span><span class="fx-n${e.steps ? '' : ' none'}">${e.steps ? e.steps + (e.steps === 1 ? ' step' : ' steps') : '—'}</span></span>
+        <span class="fx-epic-t">${e.short && e.short !== '—' ? `<span class="fx-epic-code mono">${esc(e.short)}</span>` : ''}<span class="fx-epic-n">${esc(e.title)}</span><span class="fx-n${e.steps ? '' : ' none'}">${e.steps ? e.steps + (e.steps === 1 ? ' step' : ' steps') : '—'}</span></span>
         ${i === 0 ? '<span class="fx-primary">Primary focus</span>' : ''}
         <span class="fx-bar" aria-hidden="true">${seg}</span>
         <span class="fx-sum">${esc(sum)}${e.agents ? ` · <span class="fx-epic-agents"><span class="fx-agent-dot" aria-hidden="true"></span>${e.agents} agent${e.agents === 1 ? '' : 's'} working</span>` : ''}</span>
@@ -332,7 +341,7 @@ async function onClick(e) {
     return;
   }
   // Small screens fold the epic list away (CSS); it closes again once an epic is chosen.
-  if ('ffold' in ds) { X.fold = !X.fold; localStorage.setItem('focus.fold', X.fold ? '1' : '0'); render(); $('#focus-view [data-ffold]')?.focus(); return; }
+  if ('ffold' in ds) { toggleEpicsFold(); $('#focus-view [data-ffold]')?.focus(); return; }
   if ('fnav' in ds) { X.nav = !X.nav; render(); $('#focus-view [data-fnav]')?.focus(); return; }
   if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.nav = false; render(); ($$(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`).find((x) => x.offsetParent) || $('#focus-view .fx-scope [data-epic]'))?.focus(); return; }
   if ('ffilter' in ds) { X.filter = X.filter === ds.ffilter ? '' : ds.ffilter; render(); $(`#focus-view .fx-filters [data-ffilter="${ds.ffilter}"]`)?.focus(); return; }

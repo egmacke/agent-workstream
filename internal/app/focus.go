@@ -80,6 +80,7 @@ type FocusEpic struct {
 	ID        string      `json:"id"`
 	Ref       string      `json:"ref"`
 	Title     string      `json:"title"`
+	Short     string      `json:"short"` // up to 4 characters, e.g. the stories' "ETC:" tag
 	URL       string      `json:"url,omitempty"`
 	Workspace string      `json:"workspace,omitempty"`
 	Rank      int         `json:"rank"`
@@ -915,6 +916,11 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			fe.Counts.Done = done
 		}
 		fe.Open = open[e]
+		if e == noEpic {
+			fe.Short = "—"
+		} else {
+			fe.Short = epicShort(fe.Title, d.epicStoryTitles(e))
+		}
 		if p, ok := prefs[e]; ok && p.Rank != nil {
 			fe.Rank, fe.Ranked = int(*p.Rank), true
 		}
