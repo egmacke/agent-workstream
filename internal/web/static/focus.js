@@ -51,6 +51,9 @@ export function initFocus(ctx) {
   const done = store('focus.done', {}), cut = Date.now() - 7 * 864e5;
   for (const k of Object.keys(done)) if (done[k] < cut) delete done[k];
   localStorage.setItem('focus.done', JSON.stringify(done));
+  // "Do this now" used to skip every step above the chosen one, which hid
+  // them at the bottom of the list. Clear those skips once.
+  if (!localStorage.getItem('focus.v2')) { localStorage.removeItem('focus.skip'); localStorage.setItem('focus.v2', '1'); }
 }
 
 export async function refreshFocus() {
@@ -84,8 +87,12 @@ function visibleSteps() {
   if (X.filter === 'moving') return [];
   if (X.filter) steps = steps.filter((s) => s.kind === X.filter);
   // Work an agent is already doing goes after work nobody has picked up.
+  // A step you chose with "Do this now" leads; the others keep their order.
+  const now = localStorage.getItem('focus.now') || '';
   const kept = steps.filter((s) => !skip[s.key]);
-  return kept.filter((s) => !busy(s)).concat(kept.filter(busy), steps.filter((s) => skip[s.key]));
+  const order = kept.filter((s) => !busy(s)).concat(kept.filter(busy), steps.filter((s) => skip[s.key]));
+  const i = order.findIndex((s) => s.key === now);
+  return i > 0 ? [order[i], ...order.slice(0, i), ...order.slice(i + 1)] : order;
 }
 
 // busy: live agents cover every item of the step.
@@ -299,7 +306,7 @@ function stepRow(st, n, now, below, last) {
       </div></div></li>`;
   }
   return `<li class="fx-step${below ? ' below' : ''}${taken ? ' taken' : ''}">${rail}<div class="fx-row">
-    <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span>${agentBadge(st)}<span class="fx-title">${esc(st.title)}</span></div>
+    <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span>${store('focus.skip', {})[st.key] ? '<span class="fx-tag skipped" title="You skipped this; Do this now brings it back">skipped</span>' : ''}${agentBadge(st)}<span class="fx-title">${esc(st.title)}</span></div>
       <p class="fx-why">${part}${esc(st.why)}</p>${etags ? `<div class="fx-tags">${etags}</div>` : ''}</div>
     ${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : `<button type="button" class="btn" data-ffocus="${esc(st.key)}" title="Moves this step to the top, as Now">${below ? 'Start anyway' : 'Do this now'}</button>`}</div></li>`;
 }
@@ -332,18 +339,18 @@ async function onClick(e) {
     const m = store(name, {});
     m[key] = Date.now();
     localStorage.setItem(name, JSON.stringify(m));
+    if (localStorage.getItem('focus.now') === key) localStorage.removeItem('focus.now');
     render();
     $('#focus-view [data-fact]')?.focus();
     C.toast(ds.fdone ? 'Marked done. It comes back if anything changes.' : 'Moved to the end');
     return;
   }
   if (ds.ffocus) {
-    // Make this step "now": skip everything visible before it.
-    const steps = visibleSteps(), i = steps.findIndex((s) => s.key === ds.ffocus);
+    // Make this step "now": it moves to the top; every other step stays, in order.
     const skip = store('focus.skip', {});
     delete skip[ds.ffocus];
-    steps.slice(0, i).forEach((s) => { skip[s.key] = Date.now(); });
     localStorage.setItem('focus.skip', JSON.stringify(skip));
+    localStorage.setItem('focus.now', ds.ffocus);
     render();
     $('#focus-view [data-fact]')?.focus();
     return;
