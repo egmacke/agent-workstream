@@ -62,7 +62,7 @@ func (s *Server) focusLimits(w http.ResponseWriter, r *http.Request) {
 var suspendChoices = map[string]time.Duration{"5m": 5 * time.Minute, "15m": 15 * time.Minute, "1h": time.Hour, "4h": 4 * time.Hour, "1d": 24 * time.Hour, "1w": 7 * 24 * time.Hour}
 
 // POST /api/focus/suspend {"ids": [...], "for": "15m"} puts stories or steps
-// aside; "for": "none" brings them back.
+// aside; "for": "hold" until they are resumed, "for": "none" brings them back.
 func (s *Server) focusSuspend(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		IDs []string `json:"ids"`
@@ -79,7 +79,9 @@ func (s *Server) focusSuspend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var until time.Time
-	if b.For != "none" {
+	if b.For == "hold" {
+		until = app.FocusHoldUntil
+	} else if b.For != "none" {
 		d, ok := suspendChoices[b.For]
 		if !ok {
 			fail(w, errors.New("unknown period "+b.For))

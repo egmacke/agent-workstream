@@ -49,8 +49,8 @@ type FocusAgent struct {
 
 type FocusStep struct {
 	Key       string       `json:"key"`
-	Kind      string       `json:"kind"` // need | blocked | next
-	Code      string       `json:"code"` // answer | fix_ci | rebase | respond | merge | request_review | review | get_reviews | finish | start | ask | check
+	Kind      string       `json:"kind"` // need | progress | blocked | next
+	Code      string       `json:"code"` // answer | continue | fix_ci | rebase | respond | merge | request_review | review | get_reviews | finish | start | ask | check
 	Title     string       `json:"title"`
 	Why       string       `json:"why"`
 	First     string       `json:"first,omitempty"`
@@ -128,6 +128,15 @@ type FocusSuspended struct {
 	Ref   string    `json:"ref,omitempty"`
 	Title string    `json:"title"`
 	Until time.Time `json:"until"`
+	Hold  bool      `json:"hold,omitempty"` // on hold until resumed, not until a time
+}
+
+// FocusHoldUntil is the end time of work put on hold: it stays aside until
+// it is resumed.
+var FocusHoldUntil = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func suspendedEntry(id, ref, title string, until time.Time) FocusSuspended {
+	return FocusSuspended{ID: id, Ref: ref, Title: title, Until: until, Hold: !until.Before(FocusHoldUntil)}
 }
 
 type FocusMoving struct {
@@ -364,7 +373,7 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			if until, ok := suspendedUntil(susp, it.ID, d.now); ok {
 				fc.suspended[it.ID] = true
 				r := fc.ref(it.ID)
-				f.Suspended = append(f.Suspended, FocusSuspended{ID: it.ID, Ref: r.Ref, Title: r.Title, Until: until})
+				f.Suspended = append(f.Suspended, suspendedEntry(it.ID, r.Ref, r.Title, until))
 			} else {
 				fc.mine[it.ID] = true
 			}
@@ -850,6 +859,26 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		add(s)
 	}
 
+	// --- In progress: my started stories that no other step covers. Nothing
+	// is needed from anyone else, so they most likely wait on me to work on
+	// them. "Skip for now" puts one on hold, out of work in progress.
+	for _, it := range stories {
+		if !fc.mine[it.ID] || fc.used[it.ID] || fc.bucket[it.ID] != "moving" {
+			continue
+		}
+		ref := fc.ref(it.ID)
+		why := fc.movingWhy(it.ID, actions)
+		s := FocusStep{Kind: "progress", Code: "continue", Title: "Continue " + ref.Ref, Items: []FocusRef{ref}, URL: it.URL, Link: it.ID, Workspace: it.Workspace,
+			Why: ref.Title + " is " + firstNonEmpty(it.State, "started") + ". " + why + ".", First: "Already started; finishing it frees room for new work."}
+		s.Prompt = fmt.Sprintf("Continue %s: %s.", ref.Ref, ref.Title)
+		if prs := fc.openPRs(it.ID); len(prs) > 0 {
+			s.URL = prs[0].URL
+			s.Prompt += " Pull request: " + prs[0].Ref + "."
+		}
+		fc.used[it.ID] = true
+		add(s)
+	}
+
 	// --- Tier 3: new work. My unstarted, unblocked stories in queue order;
 	// optionally unassigned ones in my epics.
 	var ready []core.Item
@@ -916,18 +945,7 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			c.Blocked++
 		case "moving":
 			c.Moving++
-			mv := FocusMoving{FocusRef: fc.ref(it.ID), State: it.State}
-			var whys []string
-			for _, pr := range fc.openPRs(it.ID) {
-				if a, ok := actions[pr.ID]; ok && a.Label != "" {
-					whys = append(whys, pr.Ref+": "+a.Label)
-				}
-			}
-			if len(whys) == 0 {
-				whys = append(whys, "No pull request yet")
-			}
-			mv.Why = strings.Join(whys, " · ")
-			f.Moving = append(f.Moving, mv)
+			f.Moving = append(f.Moving, FocusMoving{FocusRef: fc.ref(it.ID), State: it.State, Why: fc.movingWhy(it.ID, actions)})
 		default:
 			c.Todo++
 		}
@@ -995,14 +1013,18 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		}
 		steps[i].rank = best
 	}
+	// Fixes to work in flight, then the rest of that work, then blockers,
+	// then new work.
 	tier := func(s FocusStep) int {
 		switch {
 		case s.Starts:
-			return 2
+			return 3
 		case s.Kind == "need":
 			return 0
-		default:
+		case s.Kind == "progress":
 			return 1
+		default:
+			return 2
 		}
 	}
 	kindOrder := map[string]int{"blocked": 0, "next": 1, "need": 0}
@@ -1059,7 +1081,7 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		}
 		switch {
 		case ok:
-			f.Suspended = append(f.Suspended, FocusSuspended{ID: st.Key, Title: st.Title, Until: until})
+			f.Suspended = append(f.Suspended, suspendedEntry(st.Key, "", st.Title, until))
 		case all:
 		default:
 			f.Steps = append(f.Steps, st)
@@ -1233,6 +1255,21 @@ func focusSessions(d *dataset) []FocusAgent {
 		out = []FocusAgent{}
 	}
 	return out
+}
+
+// movingWhy says what a started story's pull requests wait on, or that it
+// has none yet.
+func (fc *focusCtx) movingWhy(storyID string, actions map[string]core.Action) string {
+	var whys []string
+	for _, pr := range fc.openPRs(storyID) {
+		if a, ok := actions[pr.ID]; ok && a.Label != "" {
+			whys = append(whys, pr.Ref+": "+a.Label)
+		}
+	}
+	if len(whys) == 0 {
+		return "No pull request yet"
+	}
+	return strings.Join(whys, " · ")
 }
 
 // FocusSuspendQueue holds suspended stories and steps; an entry's
