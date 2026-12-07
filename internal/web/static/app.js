@@ -187,21 +187,70 @@ function render() {
   banner(failing.length ? `Showing cached data. ${failing.map((s) => `${wsName(s.workspace)}/${s.source}: ${s.error}`).join(' · ')}` : (ov.truncated || []).join(' · '));
 }
 
+const SRC_NAME = { shortcut: 'Shortcut', github: 'GitHub', notion: 'Notion' };
+const srcName = (s) => SRC_NAME[s] || s;
+
+// renderSync draws one chip per source. A running sync shows a spinner and
+// "syncing…"; a finished one shows "✓ updated" (or "✗ failed") for a few
+// seconds, and syncs you started also report in a toast.
 function renderSync(rows) {
   const by = {};
   for (const r of rows) (by[r.source] ||= []).push(r);
+  const now = Date.now();
+  const done = [];
+  const flash = (S.syncFlash ||= {});
+  const watch = (S.syncWatch ||= {});
+  for (const k of Object.keys(watch)) if (now - watch[k] >= 180000) delete watch[k]; // gave up waiting
+  for (const [src, rs] of Object.entries(by)) {
+    const en = rs.filter((r) => r.enabled);
+    const running = en.some((r) => r.running);
+    const attempt = Math.max(0, ...en.map((r) => +new Date(r.last_attempt || 0)));
+    const prev = (S.syncPrev ||= {})[src];
+    const asked = watch[src] && now - watch[src] < 180000;
+    // Finished: it was seen running, or you asked and a newer attempt has ended.
+    if (!running && ((prev && prev.running) || (asked && attempt >= watch[src] - 2000))) {
+      const err = en.find((r) => r.error);
+      flash[src] = { at: now, ok: !err };
+      if (asked || (prev && prev.asked)) done.push({ src, err: err?.error });
+      delete watch[src];
+    }
+    S.syncPrev[src] = { running, asked: !!asked || !!(prev?.running && prev.asked) };
+  }
+  if (done.length) {
+    const bad = done.filter((d) => d.err);
+    toast(bad.length ? bad.map((d) => `${srcName(d.src)} refresh failed: ${d.err}`).join(' · ')
+      : `${done.map((d) => srcName(d.src)).join(' and ')} refreshed ✓`, !!bad.length);
+  }
+  let anyRunning = false;
   $('#sync-chips').innerHTML = Object.entries(by).map(([src, rs]) => {
     const en = rs.filter((r) => r.enabled);
     if (!en.length) return '';
     const err = en.find((r) => r.error);
-    const running = en.some((r) => r.running);
+    const running = en.some((r) => r.running) || !!watch[src];
+    anyRunning ||= running;
     const last = en.map((r) => r.last_success).filter(Boolean).sort()[0];
-    const cls = err ? 'bad' : en.some((r) => r.stale) ? 'warn' : 'ok';
-    const label = running ? 'syncing' : err ? 'error' : en.some((r) => r.stale) ? 'stale' : 'ok';
+    const f = flash[src] && now - flash[src].at < 5000 ? flash[src] : null;
+    const cls = running ? 'info' : err ? 'bad' : en.some((r) => r.stale) ? 'warn' : 'ok';
+    const label = running ? 'syncing…' : f ? (f.ok ? '✓ updated' : '✗ failed') : err ? 'error' : en.some((r) => r.stale) ? 'stale' : 'synced ' + ago(last);
     const title = en.map((r) => `${wsName(r.workspace)}: ${r.error ? 'error: ' + r.error : 'ok'} · last success ${r.last_success ? new Date(r.last_success).toLocaleString() : 'never'}`).join('\n');
-    return `<button class="chip" data-sync="${esc(src)}" title="${esc(src)}: ${esc(label === 'ok' ? 'synced ' + ago(last) : label)}\n${esc(title)}\nClick to refresh ${esc(src)}"><span class="st ${cls}">${esc(src)}<span class="sr"> ${esc(label === 'ok' ? 'synced ' + ago(last) : label)}</span></span></button>`;
+    const shown = running || f;
+    return `<button class="chip${running ? ' syncing' : ''}${f ? ' flash' : ''}" data-sync="${esc(src)}" title="${esc(srcName(src))}: ${esc(label)}\n${esc(title)}\nClick to refresh ${esc(srcName(src))}"><span class="st ${cls}">${running ? '<span class="spin" aria-hidden="true"></span>' : ''}${esc(src)}${shown ? ` <span class="chip-note">${esc(label)}</span>` : `<span class="sr"> ${esc(label)}</span>`}</span></button>`;
   }).join('');
+  $('#btn-refresh').classList.toggle('spinning', anyRunning);
+  $('#btn-refresh').setAttribute('aria-busy', String(anyRunning));
+  // Redraw once the "✓ updated" note has had its few seconds.
+  clearTimeout(renderSync.t);
+  if (Object.values(flash).some((x) => now - x.at < 5000)) renderSync.t = setTimeout(() => S.ov && renderSync(S.ov.sync || []), 5100);
 }
+
+// watchSync marks sources as refreshing right away (before the server
+// reports it) and has their completion reported in a toast.
+function watchSync(sources) {
+  const now = Date.now();
+  for (const src of sources) (S.syncWatch ||= {})[src] = now;
+  if (S.ov) renderSync(S.ov.sync || []);
+}
+const enabledSources = () => [...new Set((S.ov?.sync || []).filter((r) => r.enabled && (S.ws === 'all' || r.workspace === S.ws)).map((r) => r.source))];
 
 function actCls(code) {
   return { blocked: 'bad', fix_ci: 'bad', resolve_conflicts: 'bad', respond_changes: 'warn', review_requested: 'info', request_review: 'warn', mark_ready: 'idle',
@@ -831,7 +880,8 @@ function syncInfo() {
 }
 
 function syncNow(quiet = false) {
-  return api('/api/sync', { workspace: S.ws }).then(() => { if (!quiet) toast('Refreshing Shortcut and GitHub'); }).catch((e) => { if (!quiet) toast(e.message, true); });
+  if (!quiet) watchSync(enabledSources());
+  return api('/api/sync', { workspace: S.ws }).then(() => { if (!quiet) toast('Refreshing ' + enabledSources().map(srcName).join(', ') + '…'); }).catch((e) => { S.syncWatch = {}; if (!quiet) toast(e.message, true); });
 }
 setInterval(() => { if (!document.hidden && S.ov) loadOverview(); }, 60000); // refresh relative ages and liveness
 
@@ -1520,7 +1570,12 @@ document.addEventListener('click', async (e) => {
   const ws = t.closest('#ws-tabs [data-ws]');
   if (ws) { selectWorkspace(ws.dataset.ws); return; }
   const sync = t.closest('[data-sync]');
-  if (sync) { api('/api/sync', { workspace: S.ws, source: sync.dataset.sync }).then(() => toast('Refreshing ' + sync.dataset.sync)).catch((er) => toast(er.message, true)); return; }
+  if (sync) {
+    const src = sync.dataset.sync;
+    watchSync([src]);
+    api('/api/sync', { workspace: S.ws, source: src }).then(() => toast('Refreshing ' + srcName(src) + '…')).catch((er) => { delete S.syncWatch[src]; renderSync(S.ov?.sync || []); toast(er.message, true); });
+    return;
+  }
   const dec = t.closest('[data-decide]');
   if (dec) { decide(dec); return; }
   const link = t.closest('[data-link]');
@@ -1606,7 +1661,7 @@ $('#modal-close').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
 $('#btn-settings').onclick = () => openSettings();
 $('#btn-theme').onclick = () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; applyTheme(next); api('/api/settings', { theme: next }).catch(() => {}); };
-$('#btn-refresh').onclick = () => api('/api/sync', { workspace: S.ws }).then(() => toast('Refreshing all sources')).catch((e) => toast(e.message, true));
+$('#btn-refresh').onclick = () => syncNow();
 $('#search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
 $('#search').addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); moveSearch(1); }

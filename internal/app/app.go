@@ -170,11 +170,14 @@ func (a *App) SyncNow(ctx context.Context, wsID, source string) error {
 	}
 	a.running[key] = true
 	a.mu.Unlock()
+	// Bump the version so open tabs reload and show the sync running and finished.
+	a.Store.Bump()
 	a.Changed()
 	defer func() {
 		a.mu.Lock()
 		delete(a.running, key)
 		a.mu.Unlock()
+		a.Store.Bump()
 		a.Changed()
 	}()
 	start := time.Now()

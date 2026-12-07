@@ -658,3 +658,13 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 }
 /* Phones: the panel fills the screen; a panel Claude opens shows over it. */
 @media (max-width: 900px) { body.assistant-open .drawer { z-index: 17; right: 0 !important; bottom: 0 !important; } }
+
+/* ---------------------------------------------------------------- sync progress */
+.chip .chip-note { font-weight: 600; }
+.chip.syncing { border-color: var(--accent); }
+.chip.flash { animation: chip-flash 1.2s ease-out; }
+@keyframes chip-flash { from { box-shadow: 0 0 0 3px var(--ok-bg); } to { box-shadow: 0 0 0 0 transparent; } }
+.spin { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
+#btn-refresh.spinning { animation: spin 1s linear infinite; color: var(--accent); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin, #btn-refresh.spinning { animation-duration: 3s; } .chip.flash { animation: none; } }
