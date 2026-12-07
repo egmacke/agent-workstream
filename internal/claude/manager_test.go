@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
 func newTestManager(t *testing.T) *Manager {

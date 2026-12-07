@@ -304,7 +304,7 @@ type Environment struct {
 	Roots   []string `json:"roots"`   // allowed checkout roots
 	Enabled bool     `json:"enabled"`
 	Kind    string   `json:"kind"` // local | ssh
-	// SSH is set for Kind "ssh": the host runs `agent-tracker node`, reached
+	// SSH is set for Kind "ssh": the host runs `agent-workstream node`, reached
 	// over an SSH connection (all traffic encrypted and authenticated by SSH).
 	SSH *SSHTarget `json:"ssh,omitempty"`
 }
@@ -318,7 +318,7 @@ type SSHTarget struct {
 	IdentityFile  string `json:"identity_file,omitempty"`   // optional private key path on this machine
 	ProxyJump     string `json:"proxy_jump,omitempty"`      // optional jump host(s): [user@]host[:port][,...]
 	HostKeyPolicy string `json:"host_key_policy,omitempty"` // strict (default: host must be in known_hosts) | accept-new
-	Command       string `json:"command,omitempty"`         // remote agent-tracker path (default ~/.local/bin/agent-tracker)
+	Command       string `json:"command,omitempty"`         // remote agent-workstream path (default ~/.local/bin/agent-workstream)
 	HookPort      int    `json:"hook_port,omitempty"`       // >0: node relays Claude hooks received on the remote's 127.0.0.1:<port>
 	// NoPersist runs the node per connection: its sessions stop when the
 	// connection drops. By default a per-user node on the host keeps them
@@ -328,12 +328,12 @@ type SSHTarget struct {
 	// (at most 3 times per session a day). Off: they wait for Resume.
 	AutoResume bool `json:"auto_resume,omitempty"`
 	// NoAutoInstall stops the dashboard installing and updating
-	// agent-tracker on the host by itself (Settings → Remote → Install
+	// agent-workstream on the host by itself (Settings → Remote → Install
 	// still works).
 	NoAutoInstall bool `json:"no_auto_install,omitempty"`
 }
 
-// Peer is another agent-tracker instance whose Claude sessions this
+// Peer is another agent-workstream instance whose Claude sessions this
 // dashboard mirrors and, if that instance grants it, controls. Traffic is
 // mutual TLS 1.3 with the peer's certificate pinned.
 type Peer struct {

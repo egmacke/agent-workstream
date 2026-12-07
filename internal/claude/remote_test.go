@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
 // The test binary doubles as the remote side: as "ssh" it runs the node
@@ -240,7 +240,7 @@ func TestSSHHookRelay(t *testing.T) {
 		body := `{"session_id":"hooked-1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make"},"cwd":"/x"}`
 		req, _ := http.NewRequest("POST", "http://"+addr+"/hooks/claude", strings.NewReader(body))
 		req.Host = host
-		req.Header.Set("X-Agent-Tracker-Token", token)
+		req.Header.Set("X-Agent-Workstream-Token", token)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -285,7 +285,7 @@ func TestValidateSSH(t *testing.T) {
 		{Host: "-oProxyCommand=touch /tmp/x"},
 		{Host: "box", User: "a b"},
 		{Host: "box", ProxyJump: "-oProxyCommand=x"},
-		{Host: "box", Command: "agent-tracker; rm -rf ~"},
+		{Host: "box", Command: "agent-workstream; rm -rf ~"},
 		{Host: "box", IdentityFile: "../../etc/shadow"},
 		{Host: "box", HostKeyPolicy: "no"},
 		{Host: "box", HookPort: 80},
@@ -302,7 +302,7 @@ func TestValidateSSH(t *testing.T) {
 	}
 	args := SSHArgs(good, NodeCommand(good, "")...)
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "ForwardAgent=no", "-- dev-box ~/.local/bin/agent-tracker node --hook-listen 127.0.0.1:7789"} {
+	for _, want := range []string{"BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "ForwardAgent=no", "-- dev-box ~/.local/bin/agent-workstream node --hook-listen 127.0.0.1:7789"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("ssh args missing %q: %s", want, joined)
 		}
@@ -419,7 +419,7 @@ func TestSSHReconnect(t *testing.T) {
 }
 
 func killFakeDaemon(t *testing.T) {
-	matches, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "agent-tracker", "run", "*.sock.pid"))
+	matches, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "agent-workstream", "run", "*.sock.pid"))
 	for _, p := range matches {
 		b, _ := os.ReadFile(p)
 		if pid, err := strconv.Atoi(string(b)); err == nil {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // Sessions cut off mid-task by a dashboard (or host) restart are noted
@@ -15,7 +15,7 @@ import (
 const (
 	resumePendingKey   = "resume_pending"
 	resumePendingTTL   = 24 * time.Hour
-	dashboardResumeMsg = "The agent-tracker dashboard restarted, which stopped this session mid-task. " +
+	dashboardResumeMsg = "The agent-workstream dashboard restarted, which stopped this session mid-task. " +
 		"Check the current state of the work (files, git status, anything you were running) and continue where you left off."
 )
 

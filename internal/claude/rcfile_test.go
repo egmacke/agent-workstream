@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 func writeRecord(t *testing.T, dir string, pid int, body string) {

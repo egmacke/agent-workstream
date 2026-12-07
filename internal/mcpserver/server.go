@@ -1,4 +1,4 @@
-// Package mcpserver is agent-tracker's Model Context Protocol server. It
+// Package mcpserver is agent-workstream's Model Context Protocol server. It
 // speaks MCP over stdio (newline-delimited JSON-RPC 2.0) and calls the
 // running dashboard's HTTP API, so Claude can read the work queue, run
 // agents and drive the open dashboard tabs.
@@ -17,11 +17,11 @@ import (
 )
 
 // Name is the server name Claude Code uses in tool names:
-// mcp__agent-tracker__<tool>.
-const Name = "agent-tracker"
+// mcp__agent-workstream__<tool>.
+const Name = "agent-workstream"
 
 // Instructions are sent to the client on initialize.
-const Instructions = `agent-tracker is the user's dashboard of work (Shortcut stories and epics, GitHub PRs, Notion projects) and Claude Code agent sessions across machines.
+const Instructions = `agent-workstream is the user's dashboard of work (Shortcut stories and epics, GitHub PRs, Notion projects) and Claude Code agent sessions across machines.
 - Start with "focus" for what needs doing, "list_agents" for running agents and "ui_state" for what the user is looking at in the dashboard ("this ticket" means the open item).
 - Item ids look like shortcut:<ws>:story:123 and session ids like local:<host>:<uuid>; use "search" to find them from a reference such as sc-123.
 - When you talk about an item or agent, open it in the dashboard with "ui_open" so the user sees it.
@@ -159,13 +159,13 @@ func (s *Server) call(ctx context.Context, path string, body any) (json.RawMessa
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.Token)
-	req.Header.Set("X-Agent-Tracker", "1")
+	req.Header.Set("X-Agent-Workstream", "1")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	res, err := s.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("agent-tracker dashboard not reachable at %s: %w", s.URL, err)
+		return nil, fmt.Errorf("agent-workstream dashboard not reachable at %s: %w", s.URL, err)
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 16<<20))

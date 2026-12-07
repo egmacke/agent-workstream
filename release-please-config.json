@@ -4,7 +4,7 @@
   "packages": {
     ".": {
       "release-type": "go",
-      "package-name": "agent-tracker",
+      "package-name": "agent-workstream",
       "changelog-path": "CHANGELOG.md",
       "include-component-in-tag": false,
       "include-v-in-tag": true,

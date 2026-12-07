@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 func githubRoutes(t *testing.T, base func() string) map[string]http.HandlerFunc {

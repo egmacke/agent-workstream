@@ -1,4 +1,4 @@
-// Command agent-tracker is a local workstream dashboard: Shortcut, Notion,
+// Command agent-workstream is a local workstream dashboard: Shortcut, Notion,
 // GitHub and Claude Code sessions in one browser view.
 package main
 
@@ -21,19 +21,28 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/peer"
-	"github.com/egmacke/agent-tracker/internal/store"
-	"github.com/egmacke/agent-tracker/internal/update"
-	"github.com/egmacke/agent-tracker/internal/vault"
-	"github.com/egmacke/agent-tracker/internal/web"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/legacy"
+	"github.com/egmacke/agent-workstream/internal/peer"
+	"github.com/egmacke/agent-workstream/internal/store"
+	"github.com/egmacke/agent-workstream/internal/update"
+	"github.com/egmacke/agent-workstream/internal/vault"
+	"github.com/egmacke/agent-workstream/internal/web"
 )
 
 var version = "0.1.0-dev"
 
 func main() {
+	// Carry an install made under the old name (agent-tracker) over first.
+	moved, errs := legacy.Migrate()
+	for _, m := range moved {
+		fmt.Fprintln(os.Stderr, "agent-workstream:", m)
+	}
+	for _, err := range errs {
+		fmt.Fprintln(os.Stderr, "agent-workstream: migrating from agent-tracker:", err)
+	}
 	cmd := "serve"
 	args := os.Args[1:]
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -68,7 +77,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: agent-tracker [serve|setup|web-password|mcp|upgrade|bench|doctor|paths|version|node|remote|peer] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-workstream [serve|setup|web-password|mcp|upgrade|bench|doctor|paths|version|node|remote|peer] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -82,9 +91,9 @@ func xdg(env, fallback string) string {
 }
 
 func defaultPaths() map[string]string {
-	cfg := filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "agent-tracker")
-	data := filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "agent-tracker")
-	bridge := os.Getenv("AGENT_TRACKER_BRIDGE")
+	cfg := filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "agent-workstream")
+	data := filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "agent-workstream")
+	bridge := os.Getenv("AGENT_WORKSTREAM_BRIDGE")
 	if bridge == "" {
 		bridge = filepath.Join(data, "bridge")
 		if _, err := os.Stat(filepath.Join(bridge, "bridge.mjs")); err != nil {
@@ -95,16 +104,16 @@ func defaultPaths() map[string]string {
 			}
 		}
 	}
-	return map[string]string{"config": cfg, "data": data, "db": filepath.Join(data, "agent-tracker.db"), "bridge": bridge, "env": filepath.Join(cfg, "env"),
+	return map[string]string{"config": cfg, "data": data, "db": filepath.Join(data, "agent-workstream.db"), "bridge": bridge, "env": filepath.Join(cfg, "env"),
 		"dist": filepath.Join(data, "dist")}
 }
 
 func claudePath() string {
-	return lookup("AGENT_TRACKER_CLAUDE", "claude", ".local/bin/claude", ".claude/local/claude", ".volta/bin/claude", ".npm-global/bin/claude")
+	return lookup("AGENT_WORKSTREAM_CLAUDE", "claude", ".local/bin/claude", ".claude/local/claude", ".volta/bin/claude", ".npm-global/bin/claude")
 }
 
 func nodePath() string {
-	return lookup("AGENT_TRACKER_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node", claude.RemoteNodePathFallback)
+	return lookup("AGENT_WORKSTREAM_NODE", "node", ".volta/bin/node", ".nvm/current/bin/node", ".local/bin/node", claude.RemoteNodePathFallback)
 }
 
 // lookup finds a binary without relying on an interactive shell's PATH.
@@ -143,17 +152,17 @@ type options struct {
 func serve(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	var o options
-	fs.StringVar(&o.addr, "addr", envOr("AGENT_TRACKER_ADDR", "127.0.0.1:7788"), "listen address (loopback by default)")
-	fs.BoolVar(&o.demo, "demo", os.Getenv("AGENT_TRACKER_DEMO") == "1", "add demo workspaces with fixture data (no credentials needed)")
+	fs.StringVar(&o.addr, "addr", envOr("AGENT_WORKSTREAM_ADDR", "127.0.0.1:7788"), "listen address (loopback by default)")
+	fs.BoolVar(&o.demo, "demo", os.Getenv("AGENT_WORKSTREAM_DEMO") == "1", "add demo workspaces with fixture data (no credentials needed)")
 	fs.StringVar(&o.db, "db", "", "database path (default: XDG data dir)")
-	fs.StringVar(&o.lanListen, "lan-listen", os.Getenv("AGENT_TRACKER_LAN_LISTEN"), "also serve the dashboard on this network address over HTTPS with a password login, e.g. 0.0.0.0:7443 (set the password with agent-tracker web-password)")
-	fs.StringVar(&o.peerListen, "peer-listen", os.Getenv("AGENT_TRACKER_PEER_LISTEN"), "also accept other agent-tracker instances on this address (mutual TLS; only fingerprints you allow), e.g. 0.0.0.0:7790")
+	fs.StringVar(&o.lanListen, "lan-listen", os.Getenv("AGENT_WORKSTREAM_LAN_LISTEN"), "also serve the dashboard on this network address over HTTPS with a password login, e.g. 0.0.0.0:7443 (set the password with agent-workstream web-password)")
+	fs.StringVar(&o.peerListen, "peer-listen", os.Getenv("AGENT_WORKSTREAM_PEER_LISTEN"), "also accept other agent-workstream instances on this address (mutual TLS; only fingerprints you allow), e.g. 0.0.0.0:7790")
 	_ = fs.Parse(args)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv, a, err := build(o)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream:", err)
 		return 1
 	}
 	defer a.Store.Close()
@@ -236,7 +245,7 @@ func build(o options) (*web.Server, *app.App, error) {
 	}
 	cm := claude.New(claude.Config{
 		ClaudePath: claudePath(), NodePath: nodePath(), BridgeDir: paths["bridge"], Demo: demo,
-		SSHPath: lookup("AGENT_TRACKER_SSH", "ssh"), HookToken: tok, PeerIdentity: ident,
+		SSHPath: lookup("AGENT_WORKSTREAM_SSH", "ssh"), HookToken: tok, PeerIdentity: ident,
 		Version: version, DistDir: paths["dist"], AssistantDir: filepath.Join(paths["data"], "assistant"),
 	}, st, log)
 	a := app.New(app.Config{Demo: demo, BenchScale: o.bench}, st, cm, log)
@@ -252,7 +261,7 @@ func build(o options) (*web.Server, *app.App, error) {
 func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	ln, err := net.Listen("tcp", o.addr)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream:", err)
 		return 1
 	}
 	errc := make(chan error, 4)
@@ -262,7 +271,7 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 		// other client must use HTTPS and sign in, on the same port.
 		info, tc, err := networkTLS(srv)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream:", err)
 			return 1
 		}
 		info.Addr = o.addr
@@ -275,7 +284,7 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 		go func() { errc <- hs.Serve(ln) }()
 	}
 	if !o.bench && o.db == "" {
-		// Lets `agent-tracker mcp` find this dashboard.
+		// Lets `agent-workstream mcp` find this dashboard.
 		if err := writeAPIFile(srv.LocalURL(), srv.APIToken); err != nil {
 			a.Log.Warn("api file", "err", err)
 		}
@@ -290,19 +299,19 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 		a.Prewarm()
 	}()
 	_, port, _ := net.SplitHostPort(o.addr)
-	a.Log.Info("agent-tracker listening", "url", "http://127.0.0.1:"+port+"/", "version", version, "db", srv.Paths["db"], "bridge", srv.Paths["bridge"])
+	a.Log.Info("agent-workstream listening", "url", "http://127.0.0.1:"+port+"/", "version", version, "db", srv.Paths["db"], "bridge", srv.Paths["bridge"])
 	var ls *http.Server
 	if o.lanListen != "" {
 		info, tc, err := networkTLS(srv)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker: network listener:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream: network listener:", err)
 			return 1
 		}
 		info.Addr = o.lanListen
 		srv.LAN = info
 		lln, err := net.Listen("tcp", o.lanListen)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker: network listener:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream: network listener:", err)
 			return 1
 		}
 		ls = &http.Server{Handler: srv.LANHandler(), TLSConfig: tc, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, ErrorLog: slogStd(a.Log)}
@@ -313,7 +322,7 @@ func run(ctx context.Context, srv *web.Server, a *app.App, o options) int {
 	if o.peerListen != "" {
 		pln, err := net.Listen("tcp", o.peerListen)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker: peer listener:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream: peer listener:", err)
 			return 1
 		}
 		ps = &http.Server{Handler: srv.PeerHandler(), TLSConfig: srv.PeerTLS(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second,
@@ -353,7 +362,7 @@ func loopbackAddr(host string) bool {
 
 // networkTLS loads the certificate for HTTPS network access.
 func networkTLS(srv *web.Server) (*web.LANConfig, *tls.Config, error) {
-	tc, info, err := web.LANTLS(filepath.Join(srv.Paths["config"], "web"), os.Getenv("AGENT_TRACKER_TLS_CERT"), os.Getenv("AGENT_TRACKER_TLS_KEY"))
+	tc, info, err := web.LANTLS(filepath.Join(srv.Paths["config"], "web"), os.Getenv("AGENT_WORKSTREAM_TLS_CERT"), os.Getenv("AGENT_WORKSTREAM_TLS_KEY"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("network access: %w", err)
 	}
@@ -366,7 +375,7 @@ func logNetwork(a *app.App, srv *web.Server, addr string) {
 	a.Log.Info("network access (HTTPS, password sign-in)", "url", "https://"+host+":"+port+"/", "cert_sha256", srv.LAN.Fingerprint, "cert", srv.LAN.CertPath,
 		"password_set", a.Store.Setting("web.password") != "")
 	if a.Store.Setting("web.password") == "" {
-		a.Log.Warn("network sign-in is disabled until a password is set: run `agent-tracker web-password` or use Settings on http://127.0.0.1:" + port)
+		a.Log.Warn("network sign-in is disabled until a password is set: run `agent-workstream web-password` or use Settings on http://127.0.0.1:" + port)
 	}
 }
 
@@ -465,7 +474,7 @@ func doctor() int {
 		_, err := os.Stat(filepath.Join(p["bridge"], "node_modules", "@anthropic-ai", "claude-agent-sdk"))
 		check("Agent SDK bridge", err == nil, p["bridge"])
 	}
-	if sshp := lookup("AGENT_TRACKER_SSH", "ssh"); sshp == "" {
+	if sshp := lookup("AGENT_WORKSTREAM_SSH", "ssh"); sshp == "" {
 		warn("ssh", "not found: SSH environments (remote hosts) unavailable")
 	} else {
 		check("ssh", true, sshp)

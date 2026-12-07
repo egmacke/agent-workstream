@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/connectors"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/oauth"
+	"github.com/egmacke/agent-workstream/internal/connectors"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/oauth"
 )
 
 // ErrWritesOff: the workspace has not enabled changes for this provider.
-var ErrWritesOff = errors.New("changes to this provider are turned off for this workspace (Settings, or agent-tracker setup)")
+var ErrWritesOff = errors.New("changes to this provider are turned off for this workspace (Settings, or agent-workstream setup)")
 
 // WritesAllowed reports the per-provider opt-in. Demo workspaces only
 // change in-memory fixtures, so they always allow it.

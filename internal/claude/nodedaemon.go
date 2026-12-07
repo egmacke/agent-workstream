@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// The persistent node: `agent-tracker node` (run by ssh) attaches to a
+// The persistent node: `agent-workstream node` (run by ssh) attaches to a
 // long-lived node process owned by the same user, starting it if needed,
 // and copies the connection through. The two talk over a unix socket in a
 // directory only that user can open; the node also checks the peer's uid.
@@ -46,7 +46,7 @@ func NodeSocket(cfg NodeConfig) (string, error) {
 	return filepath.Join(dir, "node-"+hex.EncodeToString(h[:6])+".sock"), nil
 }
 
-// nodeRuntimeDir is $XDG_STATE_HOME/agent-tracker/run (~/.local/state by
+// nodeRuntimeDir is $XDG_STATE_HOME/agent-workstream/run (~/.local/state by
 // default), or a per-user directory under the temp dir when that path is
 // too long for a unix socket. It is created 0700 and checked to be ours.
 // $XDG_RUNTIME_DIR is not used: systemd-logind removes it when the user's
@@ -54,13 +54,13 @@ func NodeSocket(cfg NodeConfig) (string, error) {
 func nodeRuntimeDir() (string, error) {
 	dir := ""
 	if base := os.Getenv("XDG_STATE_HOME"); base != "" {
-		dir = filepath.Join(base, "agent-tracker", "run")
+		dir = filepath.Join(base, "agent-workstream", "run")
 	} else if h, err := os.UserHomeDir(); err == nil {
-		dir = filepath.Join(h, ".local", "state", "agent-tracker", "run")
+		dir = filepath.Join(h, ".local", "state", "agent-workstream", "run")
 	}
 	// sun_path holds 104-108 bytes; leave room for "/node-<12 hex>.sock.lock".
 	if dir == "" || len(dir) > 80 {
-		dir = filepath.Join(os.TempDir(), fmt.Sprintf("agent-tracker-%d", os.Getuid()))
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("agent-workstream-%d", os.Getuid()))
 	} else if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return "", err
 	}

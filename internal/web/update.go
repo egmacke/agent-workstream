@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/release"
-	"github.com/egmacke/agent-tracker/internal/update"
+	"github.com/egmacke/agent-workstream/internal/release"
+	"github.com/egmacke/agent-workstream/internal/update"
 )
 
 // updateStatus reports the running version and the newest published release.
@@ -33,7 +33,7 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.Updates.Check(r.Context()))
 }
 
-// updateInstall starts `agent-tracker upgrade` outside this service, so the
+// updateInstall starts `agent-workstream upgrade` outside this service, so the
 // service restart it ends with does not kill the upgrade half-way. Its output
 // goes to upgrade.log in the data directory.
 func (s *Server) updateInstall(w http.ResponseWriter, r *http.Request) {
@@ -50,12 +50,12 @@ func (s *Server) updateInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := exec.LookPath("systemd-run")
 	if err != nil {
-		fail(w, errors.New("systemd-run is not available here; run `agent-tracker upgrade` in a terminal"))
+		fail(w, errors.New("systemd-run is not available here; run `agent-workstream upgrade` in a terminal"))
 		return
 	}
 	logPath := filepath.Join(s.Paths["data"], "upgrade.log")
 	args := []string{"--user", "--collect", "--quiet",
-		"--unit=agent-tracker-upgrade-" + strconv.FormatInt(time.Now().Unix(), 10),
+		"--unit=agent-workstream-upgrade-" + strconv.FormatInt(time.Now().Unix(), 10),
 		"-p", "EnvironmentFile=-" + s.Paths["env"],
 		"-p", "StandardOutput=append:" + logPath, "-p", "StandardError=append:" + logPath}
 	if base := os.Getenv(update.EnvBaseURL); base != "" {

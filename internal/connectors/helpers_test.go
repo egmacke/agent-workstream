@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // fakeAPI is an httptest server routing on "METHOD /path". failures holds

@@ -1,4 +1,4 @@
-// agent-tracker browser client. No framework, no build step.
+// agent-workstream browser client. No framework, no build step.
 import { initFlow, showView, refresh as refreshFlowView, currentView } from './flow.js';
 import { toggleEpicsFold } from './focus.js';
 import { initAssistant, toggleAssistant, refreshAssistant, assistantOpen, focusInput as focusAssistant } from './assistant.js';
@@ -16,7 +16,7 @@ const S = {
 // ---------------------------------------------------------------- api
 async function api(path, body) {
   const opt = body === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Tracker': '1' }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Workstream': '1' }, body: JSON.stringify(body),
   };
   const r = await fetch(path, opt);
   const txt = await r.text();
@@ -776,7 +776,7 @@ async function decide(btn) {
 }
 
 // ---------------------------------------------------------------- driven by Claude
-// runUI carries out a command from the agent-tracker MCP server (the
+// runUI carries out a command from the agent-workstream MCP server (the
 // assistant panel, or Claude Code in a terminal). Only these actions exist.
 async function runUI(c) {
   switch (c.action) {
@@ -812,7 +812,7 @@ function reportUI() {
   const j = JSON.stringify(st);
   if (j === reportUI.last && Date.now() - (reportUI.at || 0) < 60000) return;
   reportUI.last = j; reportUI.at = Date.now();
-  fetch('/api/ui/state', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Tracker': '1' }, body: j }).catch(() => {});
+  fetch('/api/ui/state', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Workstream': '1' }, body: j }).catch(() => {});
 }
 
 // ---------------------------------------------------------------- queue actions
@@ -1015,7 +1015,7 @@ async function renderSettingsTab(tab) {
         ${h.installed ? '<button class="btn" id="cl-unhooks">Remove hooks</button>' : ''}
         <button class="btn danger" id="cl-clear">Clear cached session content</button></div>
       <h3>Claude Code tools for this dashboard (MCP)</h3>
-      <p>The <strong>✦ Claude</strong> panel (key <kbd>c</kbd>) already has them. To use them from Claude Code in a terminal too, add the agent-tracker MCP server once:</p>
+      <p>The <strong>✦ Claude</strong> panel (key <kbd>c</kbd>) already has them. To use them from Claude Code in a terminal too, add the agent-workstream MCP server once:</p>
       <div class="line" id="cl-mcp"><span class="faint">Loading…</span></div>
       <p class="faint">Claude can then read your focus queue, tickets and agents, start and message agents (after asking you), and open things in this dashboard while it is open.</p>
       <p class="faint">Hooks add http handlers to your Claude user settings (a timestamped backup is written first). They only report lifecycle, permission and subagent events to this loopback dashboard; they never answer prompts and do not block Claude if the dashboard is down.</p>
@@ -1025,7 +1025,7 @@ async function renderSettingsTab(tab) {
     api('/api/mcp').then((m) => { const x = $('#cl-mcp'); if (x) x.innerHTML = `<code class="mono">${esc(m.command)}</code> <button class="small" data-copy="${esc(m.command)}">copy</button>`; }).catch(() => {});
     $('#cl-rescan').onclick = guard(async () => { await api('/api/claude/refresh', {}); await reboot(); again('claude'); });
     $('#cl-hooks').onclick = guard(async () => {
-      if (!confirm('Add agent-tracker http hooks to your Claude user settings (~/.claude/settings.json)? A backup is written first.')) return;
+      if (!confirm('Add agent-workstream http hooks to your Claude user settings (~/.claude/settings.json)? A backup is written first.')) return;
       try { const r = await api('/api/hooks/install', {}); toast('Hooks installed in ' + r.path); } catch (e) { toast(e.message, true); }
       await reboot(); again('claude');
     });
@@ -1036,11 +1036,11 @@ async function renderSettingsTab(tab) {
   } else if (tab === 'network') {
     const n = S.boot.lan || {};
     el.innerHTML = !n.enabled
-      ? `<p>The dashboard is only served on this machine's loopback address. To reach it from other devices, set <code>AGENT_TRACKER_ADDR=0.0.0.0:7788</code> in <code>~/.config/agent-tracker/env</code> (the installer does this) and restart the service. Other devices then get it over HTTPS on the same port, after signing in with a password; this machine keeps <code>http://127.0.0.1:7788</code>.</p>`
+      ? `<p>The dashboard is only served on this machine's loopback address. To reach it from other devices, set <code>AGENT_WORKSTREAM_ADDR=0.0.0.0:7788</code> in <code>~/.config/agent-workstream/env</code> (the installer does this) and restart the service. Other devices then get it over HTTPS on the same port, after signing in with a password; this machine keeps <code>http://127.0.0.1:7788</code>.</p>`
       : `<dl class="kv"><dt>Address</dt><dd class="mono">https://&lt;this machine&gt;:${esc((n.addr || '').split(':').pop())}/</dd>
           <dt>Certificate</dt><dd>${n.custom_cert ? 'your certificate' : 'self-signed: your browser will warn once; check that it shows this SHA-256 fingerprint'}<br><span class="mono small">${esc((n.fingerprint || '').match(/../g)?.join(':') || '')}</span></dd>
           <dt>Password</dt><dd>${n.password_set ? '<span class="st ok">set</span>' : '<span class="st bad">not set: network sign-in is disabled</span>'}</dd></dl>
-        ${n.via_network ? `<p class="faint">The password can only be changed on the machine itself (loopback address or <code>agent-tracker web-password</code>).</p><button class="btn" id="net-logout">Sign out</button>`
+        ${n.via_network ? `<p class="faint">The password can only be changed on the machine itself (loopback address or <code>agent-workstream web-password</code>).</p><button class="btn" id="net-logout">Sign out</button>`
         : `<form id="net-pw" class="form"><label for="net-pw1">New password (12+ characters)</label><input type="password" id="net-pw1" autocomplete="new-password" minlength="12" required>
             <label for="net-pw2">Repeat</label><input type="password" id="net-pw2" autocomplete="new-password" minlength="12" required>
             <div class="full line"><button class="btn primary" type="submit">Set password</button> <span class="faint">Signs out every browser connected over the network.</span></div></form>`}`;
@@ -1080,16 +1080,16 @@ function renderUpdates(el) {
   const when = u.checked_at ? ago(u.checked_at) : 'not yet';
   let state;
   if (S.updating) state = `<p><span class="spin" aria-hidden="true"></span> Installing ${esc(S.updating)}… the dashboard restarts and reloads by itself.</p>`;
-  else if (!u.release) state = `<p>This is a source build (<span class="mono">${esc(u.current || '')}</span>), so it is not offered releases. Update it with <span class="mono">git pull && ./scripts/install.sh</span>, or switch to releases with <span class="mono">agent-tracker upgrade</span>.</p>`;
+  else if (!u.release) state = `<p>This is a source build (<span class="mono">${esc(u.current || '')}</span>), so it is not offered releases. Update it with <span class="mono">git pull && ./scripts/install.sh</span>, or switch to releases with <span class="mono">agent-workstream upgrade</span>.</p>`;
   else if (u.available) state = `<p><b>${esc(u.latest)}</b> is available. You have ${esc(u.current)}. <a href="${esc(u.url)}" target="_blank" rel="noopener">Release notes</a></p>
     <p><button class="btn primary" id="up-install">Install ${esc(u.latest)}</button> <span class="faint">Downloads the release, checks its checksum and restarts the service. Settings and data are kept.</span></p>`;
   else if (u.latest) state = `<p>You have the latest release, <b>${esc(u.current)}</b>.</p>`;
   else state = `<p>Version <b>${esc(u.current || '')}</b>.</p>`;
   el.innerHTML = `${state}
-    <dl class="kv"><dt>Automatic checks</dt><dd>${u.enabled ? 'every 6 hours' : 'off (AGENT_TRACKER_NO_UPDATE_CHECK is set)'}</dd>
+    <dl class="kv"><dt>Automatic checks</dt><dd>${u.enabled ? 'every 6 hours' : 'off (AGENT_WORKSTREAM_NO_UPDATE_CHECK is set)'}</dd>
     <dt>Last checked</dt><dd>${esc(when)}${u.error ? ` · <span class="err">${esc(u.error)}</span>` : ''}</dd></dl>
     ${u.release ? '<p><button class="small" id="up-check">Check now</button></p>' : ''}
-    <p class="faint">From a terminal: <span class="mono">agent-tracker upgrade --check</span> and <span class="mono">agent-tracker upgrade</span>.</p>`;
+    <p class="faint">From a terminal: <span class="mono">agent-workstream upgrade --check</span> and <span class="mono">agent-workstream upgrade</span>.</p>`;
   $('#up-check') && ($('#up-check').onclick = guard(async () => {
     $('#up-check').disabled = true;
     S.update = await api('/api/update/check', {});
@@ -1196,7 +1196,7 @@ function installText(i) {
   const head = i.running ? 'Installing…' : i.error ? 'Install failed' : 'Installed';
   const when = i.at ? ` (${i.auto ? 'automatic, ' : ''}${ago(i.at)})` : '';
   const last = (i.steps || []).slice(-1)[0] || '';
-  return `<dt>agent-tracker</dt><dd>${esc(head + when)}${i.running && last ? ': ' + esc(last) : ''}${i.error ? `<br><span class="bad">${esc(i.error)}</span>` : ''}${i.warning ? `<br><span class="faint">${esc(i.warning)}</span>` : ''}</dd>`;
+  return `<dt>agent-workstream</dt><dd>${esc(head + when)}${i.running && last ? ': ' + esc(last) : ''}${i.error ? `<br><span class="bad">${esc(i.error)}</span>` : ''}${i.warning ? `<br><span class="faint">${esc(i.warning)}</span>` : ''}</dd>`;
 }
 
 function renderRemoteTab(el) {
@@ -1209,26 +1209,26 @@ function renderRemoteTab(el) {
     const h = st?.hello;
     return `<div class="card"><div class="line"><strong class="mono">${esc(x.id)}</strong> ${remoteBadge(st, x.enabled)} <span class="faint">workspace ${esc(x.wsName)}</span></div>
       <dl class="kv"><dt>Target</dt><dd class="mono">${esc(st?.target || x.ssh?.host || '')}</dd>
-      ${h ? `<dt>Host</dt><dd class="mono">${esc(h.host)} · ${esc(h.os)}/${esc(h.arch)} · agent-tracker ${esc(h.version)}</dd>
+      ${h ? `<dt>Host</dt><dd class="mono">${esc(h.host)} · ${esc(h.os)}/${esc(h.arch)} · agent-workstream ${esc(h.version)}</dd>
       <dt>Claude</dt><dd>${esc(h.claude_version || 'not found')} · agents --json ${h.agents_json ? 'yes' : 'no: ' + esc(h.agents_error || '')}</dd>
       <dt>Control</dt><dd>${h.bridge ? 'Agent SDK bridge installed: sessions can be started and controlled' : 'no bridge: ' + esc(h.bridge_reason || '') + ' (discovery only)'}</dd>
       <dt>Hook relay</dt><dd>${h.hook_listen ? 'listening on the host at ' + esc(h.hook_listen) : esc(h.hook_error || 'off')}</dd>
       ${(h.roots || []).length ? `<dt>Host-side roots</dt><dd class="mono">${esc(h.roots.join(', '))}</dd>` : ''}` : ''}
-      ${h?.update_pending ? '<dt>Update</dt><dd>A newer agent-tracker is installed; the host switches to it when its sessions finish.</dd>' : ''}
+      ${h?.update_pending ? '<dt>Update</dt><dd>A newer agent-workstream is installed; the host switches to it when its sessions finish.</dd>' : ''}
       ${st?.load ? `<dt>Capacity</dt><dd>${esc(loadText(st.load))}</dd>` : ''}
       <dt>Allowed roots</dt><dd class="mono">${esc((x.roots || []).join(', '))}</dd>
       ${st?.last_ok ? `<dt>Last contact</dt><dd>${esc(ago(st.last_ok))}</dd>` : ''}
       ${installText(st?.install)}</dl>
       <div class="line"><button class="btn" data-env-test="${esc(x.id)}">Test connection</button>
-        <button class="btn" data-env-install="${esc(x.id)}" ${st?.install?.running ? 'disabled' : ''}>${st?.install?.running ? 'Installing…' : (h ? 'Update agent-tracker on host' : 'Install agent-tracker on host')}</button>
+        <button class="btn" data-env-install="${esc(x.id)}" ${st?.install?.running ? 'disabled' : ''}>${st?.install?.running ? 'Installing…' : (h ? 'Update agent-workstream on host' : 'Install agent-workstream on host')}</button>
         <button class="btn" data-env-hooks="install" data-env="${esc(x.id)}">Install hooks on host</button>
         <button class="btn" data-env-hooks="uninstall" data-env="${esc(x.id)}">Remove hooks</button>
         <button class="btn" data-env-edit="${esc(x.id)}">Edit</button>
         <button class="btn danger" data-env-del="${esc(x.id)}" data-env-ws="${esc(x.ws)}">Remove</button></div></div>`;
   }).join('');
   el.innerHTML = `<h3>SSH hosts</h3>
-    <p class="faint">The dashboard runs <code>agent-tracker node</code> on the host through your <code>ssh</code> client: traffic is encrypted and authenticated by SSH, the host key must already be known (unless you choose accept-new), and agent and port forwarding stay off. ~/.ssh/config aliases, keys and ProxyJump apply. The node runs a fixed set of operations, not a shell.</p>
-    <p class="faint"><strong>Nothing to install by hand.</strong> When you add a host, the dashboard copies agent-tracker to <code>~/.local/bin</code> on it, with the Agent SDK bridge (and Node.js, if the host has none), and updates them when this dashboard is updated. Only Claude Code must be installed and logged in on the host. Turn off <em>Install and update agent-tracker on the host automatically</em> to do this yourself with <code>agent-tracker remote setup &lt;host&gt;</code>.</p>
+    <p class="faint">The dashboard runs <code>agent-workstream node</code> on the host through your <code>ssh</code> client: traffic is encrypted and authenticated by SSH, the host key must already be known (unless you choose accept-new), and agent and port forwarding stay off. ~/.ssh/config aliases, keys and ProxyJump apply. The node runs a fixed set of operations, not a shell.</p>
+    <p class="faint"><strong>Nothing to install by hand.</strong> When you add a host, the dashboard copies agent-workstream to <code>~/.local/bin</code> on it, with the Agent SDK bridge (and Node.js, if the host has none), and updates them when this dashboard is updated. Only Claude Code must be installed and logged in on the host. Turn off <em>Install and update agent-workstream on the host automatically</em> to do this yourself with <code>agent-workstream remote setup &lt;host&gt;</code>.</p>
     ${rows || '<p class="faint">No SSH hosts yet.</p>'}
     <h3>${editing ? 'Edit ' + esc(e.id) : 'Add an SSH host'}</h3>
     <form id="env-form" class="form">
@@ -1237,20 +1237,20 @@ function renderRemoteTab(el) {
       <label for="e-host">SSH host or ~/.ssh/config alias</label><input type="text" id="e-host" class="mono" value="${esc(t.host || '')}" required>
       <label for="e-user">User (optional)</label><input type="text" id="e-user" class="mono" value="${esc(t.user || '')}">
       <label for="e-port">Port (optional)</label><input type="text" id="e-port" class="mono" value="${esc(t.port || '')}" inputmode="numeric">
-      <label for="e-key">Identity file (optional)</label><input type="text" id="e-key" class="mono" value="${esc(t.identity_file || '')}" placeholder="~/.ssh/id_agent_tracker">
+      <label for="e-key">Identity file (optional)</label><input type="text" id="e-key" class="mono" value="${esc(t.identity_file || '')}" placeholder="~/.ssh/id_agent_workstream">
       <label for="e-jump">ProxyJump (optional)</label><input type="text" id="e-jump" class="mono" value="${esc(t.proxy_jump || '')}" placeholder="user@bastion:22">
       <label for="e-hk">Host key</label><select id="e-hk"><option value="strict" ${t.host_key_policy !== 'accept-new' ? 'selected' : ''}>must already be in known_hosts</option><option value="accept-new" ${t.host_key_policy === 'accept-new' ? 'selected' : ''}>accept on first connection, then pin</option></select>
-      <label for="e-cmd">agent-tracker on the host</label><input type="text" id="e-cmd" class="mono" value="${esc(t.command || '')}" placeholder="~/.local/bin/agent-tracker">
+      <label for="e-cmd">agent-workstream on the host</label><input type="text" id="e-cmd" class="mono" value="${esc(t.command || '')}" placeholder="~/.local/bin/agent-workstream">
       <label for="e-hookport">Hook relay port on the host (0 = off)</label><input type="text" id="e-hookport" class="mono" value="${esc(t.hook_port ?? 0)}" inputmode="numeric">
       <label for="e-persist">Keep sessions running when the connection drops (re-attach on reconnect)</label><input type="checkbox" id="e-persist" ${t.no_persist ? '' : 'checked'}>
       <label for="e-autoresume">Resume sessions that were working when the host restarted</label><input type="checkbox" id="e-autoresume" ${t.auto_resume ? 'checked' : ''}>
-      <label for="e-autoinstall">Install and update agent-tracker on the host automatically</label><input type="checkbox" id="e-autoinstall" ${t.no_auto_install ? '' : 'checked'}>
+      <label for="e-autoinstall">Install and update agent-workstream on the host automatically</label><input type="checkbox" id="e-autoinstall" ${t.no_auto_install ? '' : 'checked'}>
       <label for="e-profile">Claude profile on the host (blank = ~/.claude)</label><input type="text" id="e-profile" class="mono" value="${esc(e.profile || '')}">
       <label for="e-roots">Allowed checkout roots on the host</label><textarea id="e-roots" class="mono" required>${esc(lines(e.roots))}</textarea>
       <label for="e-en">Enabled</label><input type="checkbox" id="e-en" ${e.enabled ? 'checked' : ''}>
       <div class="full line"><button class="btn primary" type="submit">${editing ? 'Save' : 'Add host'}</button>${editing ? ' <button class="btn" type="button" id="env-cancel">Cancel</button>' : ''}</div>
     </form>
-    <p class="faint">Least privilege: give the dashboard its own key and restrict it on the host in <code>~/.ssh/authorized_keys</code>, for example <code class="mono">restrict,command="~/.local/bin/agent-tracker node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA…</code>. The service has no ssh-agent by default; use a dedicated key or set SSH_AUTH_SOCK in its env file.</p>
+    <p class="faint">Least privilege: give the dashboard its own key and restrict it on the host in <code>~/.ssh/authorized_keys</code>, for example <code class="mono">restrict,command="~/.local/bin/agent-workstream node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA…</code>. The service has no ssh-agent by default; use a dedicated key or set SSH_AUTH_SOCK in its env file.</p>
     <div id="peers-section"></div>`;
   $('#env-form').onsubmit = async (ev) => {
     ev.preventDefault();
@@ -1288,7 +1288,7 @@ function renderRemoteTab(el) {
       b.disabled = true; b.textContent = 'Installing…';
       try {
         const r = await api('/api/environments/install', { id: b.dataset.envInstall });
-        toast(r.result.warning ? 'Installed, with a warning: ' + r.result.warning : (r.result.changed ? 'agent-tracker installed on the host' : 'The host is up to date'), !!r.result.warning);
+        toast(r.result.warning ? 'Installed, with a warning: ' + r.result.warning : (r.result.changed ? 'agent-workstream installed on the host' : 'The host is up to date'), !!r.result.warning);
       } catch (err) { toast(err.message, true); }
       await reboot(); again('remote');
     };
@@ -1296,7 +1296,7 @@ function renderRemoteTab(el) {
   $$('[data-env-hooks]', el).forEach((b) => {
     b.onclick = async () => {
       const install = b.dataset.envHooks === 'install';
-      if (install && !confirm('Add agent-tracker http hooks to Claude settings on the host? They post to the node on the host\'s loopback, which relays them here over SSH. A backup is written first.')) return;
+      if (install && !confirm('Add agent-workstream http hooks to Claude settings on the host? They post to the node on the host\'s loopback, which relays them here over SSH. A backup is written first.')) return;
       try { const r = await api('/api/environments/hooks', { id: b.dataset.env, op: b.dataset.envHooks }); toast((install ? 'Hooks installed in ' : 'Hooks removed from ') + r.path); } catch (err) { toast(err.message, true); }
     };
   });
@@ -1325,16 +1325,16 @@ async function renderPeers(el) {
       <span class="mono faint">${esc(pretty(g.fingerprint))}</span> <button class="small" data-grant-del="${esc(g.fingerprint)}">Revoke</button></li>`).join('');
   const ed = (p.peers || []).find((x) => x.id === S.editPeer) || null;
   const e = ed || { id: '', name: '', addr: '', fingerprint: '', enabled: true, workspace: '' };
-  el.innerHTML = `<h3>Other agent-tracker instances</h3>
-    <p class="faint">Mirror the sessions of another agent-tracker instance (on another machine) and, if it allows, control them. The other instance stays in charge of its sessions and applies its own roots and checks. Traffic is mutual TLS 1.3, and both sides pin each other's certificate fingerprint, so no certificate authority is involved.</p>
+  el.innerHTML = `<h3>Other agent-workstream instances</h3>
+    <p class="faint">Mirror the sessions of another agent-workstream instance (on another machine) and, if it allows, control them. The other instance stays in charge of its sessions and applies its own roots and checks. Traffic is mutual TLS 1.3, and both sides pin each other's certificate fingerprint, so no certificate authority is involved.</p>
     <dl class="kv"><dt>This instance</dt><dd class="mono">${p.fingerprint ? esc(p.pretty) : esc(p.error || 'no identity')}</dd>
-      <dt>Peer listener</dt><dd>${p.listen ? `<span class="mono">${esc(p.listen)}</span>` : 'off. Start with <code>--peer-listen 0.0.0.0:7790</code> (or AGENT_TRACKER_PEER_LISTEN in the env file) to let allowed instances connect here.'}</dd></dl>
+      <dt>Peer listener</dt><dd>${p.listen ? `<span class="mono">${esc(p.listen)}</span>` : 'off. Start with <code>--peer-listen 0.0.0.0:7790</code> (or AGENT_WORKSTREAM_PEER_LISTEN in the env file) to let allowed instances connect here.'}</dd></dl>
     <h4>Mirrored here</h4>${peerRows || '<p class="faint">None.</p>'}
     <form id="peer-form" class="form">
       <label for="p-id">Peer id</label><input type="text" id="p-id" class="mono" value="${esc(e.id)}" ${ed ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
       <label for="p-name">Name</label><input type="text" id="p-name" value="${esc(e.name)}">
       <label for="p-addr">Address (host:port of its peer listener)</label><input type="text" id="p-addr" class="mono" value="${esc(e.addr)}" required>
-      <label for="p-fp">Its fingerprint (<code>agent-tracker peer id</code> there)</label><input type="text" id="p-fp" class="mono" value="${esc(pretty(e.fingerprint))}" required>
+      <label for="p-fp">Its fingerprint (<code>agent-workstream peer id</code> there)</label><input type="text" id="p-fp" class="mono" value="${esc(pretty(e.fingerprint))}" required>
       <label for="p-ws">Show its sessions in</label><select id="p-ws"><option value="">(by repository / path)</option>${S.boot.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === e.workspace ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       <label for="p-en">Enabled</label><input type="checkbox" id="p-en" ${e.enabled ? 'checked' : ''}>
       <div class="full line"><button class="btn primary" type="submit">${ed ? 'Save' : 'Add instance'}</button>${ed ? ' <button class="btn" type="button" id="peer-cancel">Cancel</button>' : ''}</div></form>

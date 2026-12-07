@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/egmacke/agent-workstream/internal/legacy"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +33,7 @@ type Vault interface {
 }
 
 const (
-	service      = "agent-tracker"
+	service      = "agent-workstream"
 	keyringMark  = "keyring:v1"
 	cipherPrefix = "aesgcm:v1:"
 )
@@ -120,9 +121,17 @@ func (k *keyringVault) Open(name, stored string) (string, error) {
 	switch {
 	case stored == keyringMark:
 		v, err := keyring.Get(service, name)
+		if errors.Is(err, keyring.ErrNotFound) {
+			// Saved before the rename: move it to the new service name.
+			if v, err = keyring.Get(legacy.OldName, name); err == nil {
+				if keyring.Set(service, name, v) == nil {
+					_ = keyring.Delete(legacy.OldName, name)
+				}
+			}
+		}
 		if err != nil {
 			if strings.Contains(err.Error(), "unlock") {
-				return "", fmt.Errorf("the desktop keyring is locked (log in to the desktop session to unlock it, or run agent-tracker setup again with AGENT_TRACKER_SECRETS=file): %w", err)
+				return "", fmt.Errorf("the desktop keyring is locked (log in to the desktop session to unlock it, or run agent-workstream setup again with AGENT_WORKSTREAM_SECRETS=file): %w", err)
 			}
 			return "", fmt.Errorf("keyring: %w", err)
 		}

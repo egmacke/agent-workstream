@@ -1,4 +1,4 @@
-// Package peer holds the TLS identity agent-tracker instances use to talk
+// Package peer holds the TLS identity agent-workstream instances use to talk
 // to each other. Each instance has a self-signed ECDSA certificate; peers
 // trust each other by pinning the SHA-256 fingerprint of that certificate
 // in both directions (mutual TLS 1.3, no certificate authority).
@@ -62,7 +62,7 @@ func create(dir, certPath, keyPath string) error {
 	host, _ := os.Hostname()
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "agent-tracker " + host},
+		Subject:      pkix.Name{CommonName: "agent-workstream " + host},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().AddDate(20, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature,

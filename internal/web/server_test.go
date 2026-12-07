@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
 func testServer(t *testing.T) http.Handler {
@@ -43,7 +43,7 @@ func do(h http.Handler, method, host, path, origin string, hdr map[string]string
 
 func TestGuards(t *testing.T) {
 	h := testServer(t)
-	ok := map[string]string{"X-Agent-Tracker": "1"}
+	ok := map[string]string{"X-Agent-Workstream": "1"}
 	cases := []struct {
 		name, method, host, path, origin string
 		hdr                              map[string]string
@@ -55,13 +55,13 @@ func TestGuards(t *testing.T) {
 		{"write no origin", "POST", "127.0.0.1:7788", "/api/select", "", ok, 403},
 		{"write cross origin", "POST", "127.0.0.1:7788", "/api/select", "http://evil.example", ok, 403},
 		{"write no header", "POST", "127.0.0.1:7788", "/api/select", "http://127.0.0.1:7788", nil, 403},
-		{"browser write, Origin null", "POST", "127.0.0.1:7788", "/api/select", "null", map[string]string{"X-Agent-Tracker": "1", "Sec-Fetch-Site": "same-origin"}, 200},
-		{"browser write cross-site", "POST", "127.0.0.1:7788", "/api/select", "http://127.0.0.1:7788", map[string]string{"X-Agent-Tracker": "1", "Sec-Fetch-Site": "cross-site"}, 403},
+		{"browser write, Origin null", "POST", "127.0.0.1:7788", "/api/select", "null", map[string]string{"X-Agent-Workstream": "1", "Sec-Fetch-Site": "same-origin"}, 200},
+		{"browser write cross-site", "POST", "127.0.0.1:7788", "/api/select", "http://127.0.0.1:7788", map[string]string{"X-Agent-Workstream": "1", "Sec-Fetch-Site": "cross-site"}, 403},
 		{"provider write cross origin", "POST", "127.0.0.1:7788", "/api/item/action", "http://evil.example", ok, 403},
 		{"provider write no header", "POST", "127.0.0.1:7788", "/api/item/action", "http://127.0.0.1:7788", nil, 403},
 		{"setup cross origin", "POST", "127.0.0.1:7788", "/api/setup", "http://evil.example", ok, 403},
-		{"hook bad token", "POST", "127.0.0.1:7788", "/hooks/claude", "", map[string]string{"X-Agent-Tracker-Token": "nope"}, 401},
-		{"hook ok", "POST", "127.0.0.1:7788", "/hooks/claude", "", map[string]string{"X-Agent-Tracker-Token": "secret-token"}, 200},
+		{"hook bad token", "POST", "127.0.0.1:7788", "/hooks/claude", "", map[string]string{"X-Agent-Workstream-Token": "nope"}, 401},
+		{"hook ok", "POST", "127.0.0.1:7788", "/hooks/claude", "", map[string]string{"X-Agent-Workstream-Token": "secret-token"}, 200},
 	}
 	for _, c := range cases {
 		body := `{}`
@@ -76,7 +76,7 @@ func TestGuards(t *testing.T) {
 
 func TestSecretsNeverReturned(t *testing.T) {
 	h := testServer(t)
-	hdr := map[string]string{"X-Agent-Tracker": "1", "Content-Type": "application/json"}
+	hdr := map[string]string{"X-Agent-Workstream": "1", "Content-Type": "application/json"}
 	o := "http://127.0.0.1:7788"
 	if c := do(h, "POST", "127.0.0.1:7788", "/api/workspaces", o, hdr, `{"id":"w","name":"W"}`); c != 200 {
 		t.Fatalf("save ws: %d", c)

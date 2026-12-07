@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/vault"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/vault"
 	_ "modernc.org/sqlite"
 )
 

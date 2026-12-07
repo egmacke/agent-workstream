@@ -21,11 +21,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/release"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/release"
 )
 
-// Provisioning installs or updates `agent-tracker node` on an SSH host from
+// Provisioning installs or updates `agent-workstream node` on an SSH host from
 // this machine, so a host needs nothing but sshd, a POSIX shell and the
 // Claude Code CLI. It copies:
 //   - this binary (or a cross-built one for the host's OS/architecture),
@@ -40,9 +40,9 @@ import (
 // ProvisionOptions says where the local parts come from.
 type ProvisionOptions struct {
 	SSHPath string
-	// Binary overrides the agent-tracker binary to copy.
+	// Binary overrides the agent-workstream binary to copy.
 	Binary string
-	// DistDir holds cross-built binaries named agent-tracker-<os>-<arch>,
+	// DistDir holds cross-built binaries named agent-workstream-<os>-<arch>,
 	// used when the host's platform differs from this one.
 	DistDir string
 	// BridgeDir is the local, installed bridge (bridge.mjs, package.json,
@@ -67,16 +67,16 @@ type ProvisionResult struct {
 
 // ErrRestrictedKey means the ssh key only runs a forced command, so files
 // cannot be copied with it.
-var ErrRestrictedKey = errors.New("this ssh key only runs a forced command on the host; install with an unrestricted key (agent-tracker remote setup), or remove the restriction")
+var ErrRestrictedKey = errors.New("this ssh key only runs a forced command on the host; install with an unrestricted key (agent-workstream remote setup), or remove the restriction")
 
 const (
-	remoteData    = "$HOME/.local/share/agent-tracker"
+	remoteData    = "$HOME/.local/share/agent-workstream"
 	remoteNodeBin = remoteData + "/node/bin/node"
 	minNodeMajor  = 18
 )
 
 // RemoteNodePathFallback is where a node copied by Provision lives, relative to $HOME.
-const RemoteNodePathFallback = ".local/share/agent-tracker/node/bin/node"
+const RemoteNodePathFallback = ".local/share/agent-workstream/node/bin/node"
 
 type probe struct {
 	OS, Arch      string
@@ -89,7 +89,7 @@ type probe struct {
 	Claude        string
 }
 
-// remoteBin is the shell form of the host's agent-tracker path.
+// remoteBin is the shell form of the host's agent-workstream path.
 func remoteBin(t core.SSHTarget) string {
 	c := firstNonEmpty(t.Command, defaultCmd)
 	if strings.HasPrefix(c, "~/") {
@@ -213,7 +213,7 @@ func bridgeStamp(dir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil))[:32], nil
 }
 
-// pickBinary finds an agent-tracker binary for the host's platform.
+// pickBinary finds an agent-workstream binary for the host's platform.
 func pickBinary(o ProvisionOptions, goos, goarch string) (string, error) {
 	if o.Binary != "" {
 		return o.Binary, nil
@@ -222,7 +222,7 @@ func pickBinary(o ProvisionOptions, goos, goarch string) (string, error) {
 		return os.Executable()
 	}
 	if o.DistDir != "" {
-		name := "agent-tracker-" + goos + "-" + goarch
+		name := "agent-workstream-" + goos + "-" + goarch
 		for _, p := range []string{filepath.Join(o.DistDir, name+"-"+o.Version), filepath.Join(o.DistDir, name)} {
 			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
 				return p, nil
@@ -232,7 +232,7 @@ func pickBinary(o ProvisionOptions, goos, goarch string) (string, error) {
 			return fetchRelease(o, goos, goarch)
 		}
 	}
-	return "", fmt.Errorf("the host is %s/%s and no agent-tracker build for it was found in %s; rerun ./scripts/install.sh (it builds linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64) or build one: GOOS=%s GOARCH=%s CGO_ENABLED=0 go build -o agent-tracker-%s-%s ./cmd/agent-tracker",
+	return "", fmt.Errorf("the host is %s/%s and no agent-workstream build for it was found in %s; rerun ./scripts/install.sh (it builds linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64) or build one: GOOS=%s GOARCH=%s CGO_ENABLED=0 go build -o agent-workstream-%s-%s ./cmd/agent-workstream",
 		goos, goarch, firstNonEmpty(o.DistDir, "the dist directory"), goos, goarch, goos, goarch)
 }
 
@@ -324,7 +324,7 @@ func realNode(ctx context.Context, nodePath string) string {
 	return p
 }
 
-// Provision installs or updates agent-tracker node on the host.
+// Provision installs or updates agent-workstream node on the host.
 func Provision(ctx context.Context, t core.SSHTarget, o ProvisionOptions) (ProvisionResult, error) {
 	var res ProvisionResult
 	step := func(s string) {
@@ -334,7 +334,7 @@ func Provision(ctx context.Context, t core.SSHTarget, o ProvisionOptions) (Provi
 		}
 	}
 	if o.SSHPath == "" {
-		return res, errors.New("ssh client not found (set AGENT_TRACKER_SSH)")
+		return res, errors.New("ssh client not found (set AGENT_WORKSTREAM_SSH)")
 	}
 	if err := ValidateSSH(&t); err != nil {
 		return res, err
@@ -385,13 +385,13 @@ func Provision(ctx context.Context, t core.SSHTarget, o ProvisionOptions) (Provi
 		return res, err
 	}
 	if sum == p.BinSHA {
-		step("agent-tracker is up to date")
+		step("agent-workstream is up to date")
 	} else {
 		f, err := os.Open(src)
 		if err != nil {
 			return res, err
 		}
-		step("Copying agent-tracker to " + strings.Replace(bin, "$HOME", "~", 1))
+		step("Copying agent-workstream to " + strings.Replace(bin, "$HOME", "~", 1))
 		script := `set -e; B="` + bin + `"; mkdir -p "$(dirname "$B")"; T="$B.new.$$"
 cat > "$T"
 chmod 755 "$T"; mv -f "$T" "$B"
@@ -400,10 +400,10 @@ chmod 755 "$T"; mv -f "$T" "$B"
 		out, err := run(f, script, 10*time.Minute)
 		f.Close()
 		if err != nil {
-			return res, fmt.Errorf("copying agent-tracker: %w", err)
+			return res, fmt.Errorf("copying agent-workstream: %w", err)
 		}
 		if got := strings.TrimSpace(out); got != sum {
-			return res, fmt.Errorf("copying agent-tracker: checksum mismatch on the host (%q)", Truncate(got, 80))
+			return res, fmt.Errorf("copying agent-workstream: checksum mismatch on the host (%q)", Truncate(got, 80))
 		}
 		res.Changed = true
 	}
@@ -427,11 +427,11 @@ chmod 755 "$T"; mv -f "$T" "$B"
 	step("Checking the node")
 	out, err = run(nil, `exec "`+bin+`" node --check`+"\n", 60*time.Second)
 	if err != nil {
-		return res, fmt.Errorf("agent-tracker node --check: %w", err)
+		return res, fmt.Errorf("agent-workstream node --check: %w", err)
 	}
 	var h NodeHello
 	if err := json.Unmarshal([]byte(out), &h); err != nil {
-		return res, fmt.Errorf("agent-tracker node --check: unexpected output: %s", Truncate(out, 200))
+		return res, fmt.Errorf("agent-workstream node --check: unexpected output: %s", Truncate(out, 200))
 	}
 	res.Hello = &h
 	if !h.Bridge && !o.NoBridge && h.BridgeReason != "" {
@@ -488,7 +488,7 @@ func provisionBridge(ctx context.Context, o ProvisionOptions, p probe, run runFu
 			return "", false, fmt.Errorf("bridge: %w", err)
 		}
 		defer f.Close()
-		step("Copying Node.js to ~/.local/share/agent-tracker/node (the host has none)")
+		step("Copying Node.js to ~/.local/share/agent-workstream/node (the host has none)")
 		script := `set -e; N="` + remoteNodeBin + `"; mkdir -p "$(dirname "$N")"; T="$N.new.$$"
 cat > "$T"
 chmod 755 "$T"; mv -f "$T" "$N"; "$N" --version
@@ -547,13 +547,13 @@ func hasModules(dir string) bool {
 	return err == nil
 }
 
-// MissingNode reports whether an ssh error says agent-tracker is not
+// MissingNode reports whether an ssh error says agent-workstream is not
 // installed on the host (exit 127 from the login shell, or no such file).
 func MissingNode(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "exit status 127") || strings.Contains(m, "command not found") ||
-		strings.Contains(m, "flag provided but not defined") || // an older agent-tracker
-		(strings.Contains(m, "agent-tracker") && strings.Contains(m, "no such file or directory"))
+		strings.Contains(m, "flag provided but not defined") || // an older agent-workstream
+		(strings.Contains(m, "agent-workstream") && strings.Contains(m, "no such file or directory"))
 }
 
 // fetchRelease downloads this release's build for another platform into
@@ -564,7 +564,7 @@ func fetchRelease(o ProvisionOptions, goos, goarch string) (string, error) {
 		return "", err
 	}
 	if o.Progress != nil {
-		o.Progress("downloading agent-tracker " + o.Version + " for " + goos + "/" + goarch)
+		o.Progress("downloading agent-workstream " + o.Version + " for " + goos + "/" + goarch)
 	}
 	if err := os.MkdirAll(o.DistDir, 0o755); err != nil {
 		return "", err
@@ -576,10 +576,10 @@ func fetchRelease(o ProvisionOptions, goos, goarch string) (string, error) {
 	defer os.RemoveAll(tmp)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := (release.Source{BaseURL: os.Getenv("AGENT_TRACKER_UPDATE_BASE_URL")}).Fetch(ctx, o.Version, platform, tmp); err != nil {
+	if err := (release.Source{BaseURL: os.Getenv("AGENT_WORKSTREAM_UPDATE_BASE_URL")}).Fetch(ctx, o.Version, platform, tmp); err != nil {
 		return "", fmt.Errorf("no local build for %s/%s, and downloading release %s failed: %w", goos, goarch, o.Version, err)
 	}
-	dst := filepath.Join(o.DistDir, "agent-tracker-"+goos+"-"+goarch+"-"+o.Version)
+	dst := filepath.Join(o.DistDir, "agent-workstream-"+goos+"-"+goarch+"-"+o.Version)
 	if err := os.Rename(filepath.Join(tmp, release.BinaryName), dst); err != nil {
 		return "", err
 	}

@@ -4,12 +4,12 @@ import (
 	"errors"
 	"os"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // AssistantOpts starts the dashboard's own Claude session: a chat panel in
 // the browser whose Claude reads and drives the dashboard through the
-// agent-tracker MCP server.
+// agent-workstream MCP server.
 type AssistantOpts struct {
 	Prompt string
 	Resume string // Claude session UUID of an earlier assistant conversation

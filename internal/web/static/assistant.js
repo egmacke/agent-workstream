@@ -1,5 +1,5 @@
 // The assistant panel: a Claude session that reads and drives this
-// dashboard through the agent-tracker MCP server. It docks to the left,
+// dashboard through the agent-workstream MCP server. It docks to the left,
 // right or bottom edge; the choice and size are kept in this browser.
 let C; // helpers from app.js
 const A = { id: '', controllable: false, fresh: false, after: 0, busy: false, sending: false, poll: null, seq: 0 };

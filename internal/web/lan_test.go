@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
 func TestLANListener(t *testing.T) {
@@ -67,7 +67,7 @@ func TestLANListener(t *testing.T) {
 		return resp
 	}
 	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
-	api := map[string]string{"X-Agent-Tracker": "1", "Content-Type": "application/json"}
+	api := map[string]string{"X-Agent-Workstream": "1", "Content-Type": "application/json"}
 
 	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 401 {
 		t.Fatalf("unauthenticated API: %d", r.StatusCode)
@@ -131,7 +131,7 @@ func TestLANListener(t *testing.T) {
 	if r := do("GET", "/api/bootstrap", "", "", nil); r.StatusCode != 200 || r.Header.Get("Strict-Transport-Security") == "" {
 		t.Fatalf("signed-in API: %d", r.StatusCode)
 	}
-	if r := do("POST", "/api/select", "null", `{}`, map[string]string{"X-Agent-Tracker": "1", "Sec-Fetch-Site": "same-origin"}); r.StatusCode != 200 {
+	if r := do("POST", "/api/select", "null", `{}`, map[string]string{"X-Agent-Workstream": "1", "Sec-Fetch-Site": "same-origin"}); r.StatusCode != 200 {
 		t.Fatalf("browser write: %d", r.StatusCode)
 	}
 	if r := do("POST", "/api/select", base, `{}`, api); r.StatusCode != 200 {
@@ -141,7 +141,7 @@ func TestLANListener(t *testing.T) {
 		t.Fatalf("write with an http origin: %d", r.StatusCode)
 	}
 	for _, p := range []string{"/hooks/claude", "/api/web-password", "/api/peer-grants", "/api/peer-grants/delete"} {
-		if r := do("POST", p, base, `{"password":"another long password"}`, map[string]string{"X-Agent-Tracker": "1", "X-Agent-Tracker-Token": "secret-token"}); r.StatusCode != 403 {
+		if r := do("POST", p, base, `{"password":"another long password"}`, map[string]string{"X-Agent-Workstream": "1", "X-Agent-Workstream-Token": "secret-token"}); r.StatusCode != 403 {
 			t.Fatalf("%s over the network: %d", p, r.StatusCode)
 		}
 	}

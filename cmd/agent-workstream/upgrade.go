@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/release"
-	"github.com/egmacke/agent-tracker/internal/update"
+	"github.com/egmacke/agent-workstream/internal/release"
+	"github.com/egmacke/agent-workstream/internal/update"
 )
 
 func releaseSource() release.Source {
@@ -24,14 +24,14 @@ func releaseSource() release.Source {
 // temporary directory and installed by the install script it carries, so an
 // upgrade does exactly what a fresh install of that version would: binary,
 // Agent SDK bridge, systemd unit and a service restart. Settings in
-// ~/.config/agent-tracker/env are kept.
+// ~/.config/agent-workstream/env are kept.
 func upgradeCmd(args []string) int {
 	fs := flag.NewFlagSet("upgrade", flag.ExitOnError)
 	check := fs.Bool("check", false, "report whether a newer release exists without installing it")
 	target := fs.String("version", "", "install this tag (for example v0.3.0) instead of the latest release")
 	force := fs.Bool("force", false, "install even when it means reinstalling or going backwards")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: agent-tracker upgrade [--check] [--version vX.Y.Z] [--force]")
+		fmt.Fprintln(os.Stderr, "usage: agent-workstream upgrade [--check] [--version vX.Y.Z] [--force]")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -39,7 +39,7 @@ func upgradeCmd(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if err := runUpgrade(ctx, *check, *target, *force); err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker upgrade:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream upgrade:", err)
 		return 1
 	}
 	return 0
@@ -64,25 +64,25 @@ func runUpgrade(ctx context.Context, check bool, tag string, force bool) error {
 	order, comparable := release.Compare(version, tag)
 	switch {
 	case comparable && order == 0 && !force:
-		fmt.Printf("agent-tracker %s is the latest release.\n", version)
+		fmt.Printf("agent-workstream %s is the latest release.\n", version)
 		return nil
 	case comparable && order > 0 && !force:
-		return fmt.Errorf("agent-tracker %s is newer than %s; to go back anyway: agent-tracker upgrade --version %s --force", version, tag, tag)
+		return fmt.Errorf("agent-workstream %s is newer than %s; to go back anyway: agent-workstream upgrade --version %s --force", version, tag, tag)
 	}
 	if check {
-		fmt.Printf("agent-tracker %s is available (you have %s).\nRelease notes: %s\nInstall it with: agent-tracker upgrade\n", tag, version, src.PageURL(tag))
+		fmt.Printf("agent-workstream %s is available (you have %s).\nRelease notes: %s\nInstall it with: agent-workstream upgrade\n", tag, version, src.PageURL(tag))
 		return nil
 	}
 	if !comparable && !force && !release.IsReleaseTag(version) {
 		fmt.Printf("This is a source build (%s); installing release %s over it.\n", version, tag)
 	}
 
-	tmp, err := os.MkdirTemp("", "agent-tracker-upgrade-")
+	tmp, err := os.MkdirTemp("", "agent-workstream-upgrade-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	fmt.Printf("Downloading agent-tracker %s (%s)…\n", tag, platform)
+	fmt.Printf("Downloading agent-workstream %s (%s)…\n", tag, platform)
 	if err := src.Fetch(ctx, tag, platform, tmp); err != nil {
 		return err
 	}
@@ -97,6 +97,6 @@ func runUpgrade(ctx context.Context, check bool, tag string, force bool) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("install script failed: %w", err)
 	}
-	fmt.Printf("Installed agent-tracker %s.\n", tag)
+	fmt.Printf("Installed agent-workstream %s.\n", tag)
 	return nil
 }

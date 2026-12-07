@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // Reconnecting to SSH hosts. A persistent node keeps SDK sessions running

@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/peer"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/peer"
 )
 
-// ---- peer listener: other agent-tracker instances (mutual TLS) ----
+// ---- peer listener: other agent-workstream instances (mutual TLS) ----
 
 // PeerTLS returns the TLS configuration of the peer listener: TLS 1.3,
 // client certificate required and accepted only if it is granted here.

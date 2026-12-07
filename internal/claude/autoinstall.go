@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
-// Installing and updating agent-tracker on SSH hosts from the dashboard.
-// With auto-install on (the default), a host that has no agent-tracker, or
+// Installing and updating agent-workstream on SSH hosts from the dashboard.
+// With auto-install on (the default), a host that has no agent-workstream, or
 // an older one, is provisioned by itself: adding a host in Settings is
 // enough. See Provision for what is copied.
 
@@ -30,7 +30,7 @@ func (m *Manager) provisionOptions() ProvisionOptions {
 	return ProvisionOptions{SSHPath: m.cfg.SSHPath, DistDir: m.cfg.DistDir, BridgeDir: m.cfg.BridgeDir, NodePath: m.cfg.NodePath, Version: m.cfg.Version}
 }
 
-// InstallRemote installs or updates agent-tracker on an SSH environment's
+// InstallRemote installs or updates agent-workstream on an SSH environment's
 // host, then connects to it.
 func (m *Manager) InstallRemote(ctx context.Context, envID string) (ProvisionResult, error) {
 	env, ok := m.envByID(envID)
@@ -69,7 +69,7 @@ func (m *Manager) install(ctx context.Context, env core.Environment, r *sshRunne
 	r.mu.Unlock()
 	m.Notify()
 	if err != nil {
-		m.log.Warn("installing agent-tracker on host failed", "env", env.ID, "auto", auto, "err", err)
+		m.log.Warn("installing agent-workstream on host failed", "env", env.ID, "auto", auto, "err", err)
 		m.st.Audit("remote.install.failed", env.ID+": "+Truncate(err.Error(), 200))
 		return res, err
 	}
@@ -99,7 +99,7 @@ func (m *Manager) maybeAutoInstall(envID string, r *sshRunner, why string) {
 	if skip {
 		return
 	}
-	m.log.Info("installing agent-tracker on host", "env", envID, "why", why)
+	m.log.Info("installing agent-workstream on host", "env", envID, "why", why)
 	go func() {
 		ctx, cancel := context.WithTimeout(m.runCtx, 20*time.Minute)
 		defer cancel()
@@ -107,10 +107,10 @@ func (m *Manager) maybeAutoInstall(envID string, r *sshRunner, why string) {
 	}()
 }
 
-// remoteConnectFailed installs agent-tracker when the host lacks it.
+// remoteConnectFailed installs agent-workstream when the host lacks it.
 func (m *Manager) remoteConnectFailed(envID string, r *sshRunner, err error) {
 	if MissingNode(err.Error()) {
-		m.maybeAutoInstall(envID, r, "agent-tracker is not installed on the host")
+		m.maybeAutoInstall(envID, r, "agent-workstream is not installed on the host")
 	}
 }
 
@@ -119,5 +119,5 @@ func (m *Manager) remoteVersionCheck(envID string, r *sshRunner, h NodeHello) {
 	if m.cfg.Version == "" || h.Version == m.cfg.Version || h.UpdatePending {
 		return
 	}
-	m.maybeAutoInstall(envID, r, "host runs agent-tracker "+h.Version+", this dashboard "+m.cfg.Version)
+	m.maybeAutoInstall(envID, r, "host runs agent-workstream "+h.Version+", this dashboard "+m.cfg.Version)
 }

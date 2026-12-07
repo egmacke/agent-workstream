@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/connectors"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/oauth"
+	"github.com/egmacke/agent-workstream/internal/connectors"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/oauth"
 )
 
 // Signing in with OAuth. GitHub uses the device flow (the user enters a

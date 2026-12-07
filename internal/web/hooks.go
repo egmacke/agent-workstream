@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/hookcfg"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/hookcfg"
 )
 
 // hookURL always targets loopback: hooks come from this machine, and the

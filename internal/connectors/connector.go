@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // Connector reads one provider for one workspace.
@@ -58,7 +58,7 @@ func (h *HTTP) Do(ctx context.Context, mk func() (*http.Request, error), out any
 		if req.Header.Get("Accept") == "" {
 			req.Header.Set("Accept", "application/json")
 		}
-		req.Header.Set("User-Agent", "agent-tracker/1 (local dashboard)")
+		req.Header.Set("User-Agent", "agent-workstream/1 (local dashboard)")
 		resp, err := h.Client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {

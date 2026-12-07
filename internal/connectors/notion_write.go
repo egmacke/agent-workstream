@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 func (n *Notion) headers(token string) map[string]string {

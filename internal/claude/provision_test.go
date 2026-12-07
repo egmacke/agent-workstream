@@ -8,7 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/release"
+	"net/http"
+	"net/http/httptest"
 )
 
 func TestParseProbe(t *testing.T) {
@@ -37,7 +45,7 @@ func TestShellQuoteRunsUnderSh(t *testing.T) {
 }
 
 func TestRemoteBin(t *testing.T) {
-	for in, want := range map[string]string{"": "$HOME/.local/bin/agent-tracker", "~/bin/at": "$HOME/bin/at", "/opt/at": "/opt/at", "bin/at": "$HOME/bin/at"} {
+	for in, want := range map[string]string{"": "$HOME/.local/bin/agent-workstream", "~/bin/at": "$HOME/bin/at", "/opt/at": "/opt/at", "bin/at": "$HOME/bin/at"} {
 		if got := remoteBin(core.SSHTarget{Command: in}); got != want {
 			t.Errorf("remoteBin(%q) = %q, want %q", in, got, want)
 		}
@@ -61,7 +69,7 @@ func TestBridgeStampChangesWithSources(t *testing.T) {
 }
 
 func TestMissingNode(t *testing.T) {
-	for _, s := range []string{"ssh h: bash: line 1: /home/u/.local/bin/agent-tracker: No such file or directory", "ssh h: zsh:1: command not found: agent-tracker", "exit status 127"} {
+	for _, s := range []string{"ssh h: bash: line 1: /home/u/.local/bin/agent-workstream: No such file or directory", "ssh h: zsh:1: command not found: agent-workstream", "exit status 127"} {
 		if !MissingNode(s) {
 			t.Errorf("MissingNode(%q) = false", s)
 		}
@@ -76,7 +84,7 @@ func TestPickBinary(t *testing.T) {
 	if _, err := pickBinary(ProvisionOptions{DistDir: d}, "plan9", "mips"); err == nil || !strings.Contains(err.Error(), "plan9/mips") {
 		t.Fatalf("err = %v", err)
 	}
-	p := filepath.Join(d, "agent-tracker-plan9-mips")
+	p := filepath.Join(d, "agent-workstream-plan9-mips")
 	_ = os.WriteFile(p, []byte("x"), 0o755)
 	if got, err := pickBinary(ProvisionOptions{DistDir: d}, "plan9", "mips"); err != nil || got != p {
 		t.Fatalf("got %q, %v", got, err)
@@ -86,7 +94,7 @@ func TestPickBinary(t *testing.T) {
 // A persistent node restarts into a replaced binary only once it runs no
 // sessions, and refuses new sessions while it does.
 func TestNodeRestartsIntoUpdateWhenIdle(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "agent-tracker")
+	exe := filepath.Join(t.TempDir(), "agent-workstream")
 	_ = os.WriteFile(exe, []byte("v1"), 0o755)
 	st, _ := os.Stat(exe)
 	n := newNode(NodeConfig{}, true)
@@ -141,5 +149,41 @@ func TestWithinRootsEdgeRoots(t *testing.T) {
 	t.Setenv("HOME", d)
 	if !WithinRoots(sub, []string{"~"}) {
 		t.Error("~ should expand to the home directory")
+	}
+}
+
+// A release build with no local build for a host's platform downloads the
+// matching release archive, verified, and keeps it under a versioned name.
+func TestPickBinaryDownloadsReleaseBuild(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	_ = tw.WriteHeader(&tar.Header{Name: "agent-workstream", Mode: 0o755, Size: 3, Typeflag: tar.TypeReg})
+	_, _ = tw.Write([]byte("bin"))
+	tw.Close()
+	zw.Close()
+	archive := buf.Bytes()
+	sum := sha256.Sum256(archive)
+	name := release.ArchiveName("v9.8.7", "darwin_arm64")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/download/v9.8.7/"+name, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(archive) })
+	mux.HandleFunc("/releases/download/v9.8.7/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(hex.EncodeToString(sum[:]) + "  " + name + "\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	t.Setenv("AGENT_WORKSTREAM_UPDATE_BASE_URL", srv.URL)
+
+	d := t.TempDir()
+	got, err := pickBinary(ProvisionOptions{DistDir: d, Version: "v9.8.7"}, "darwin", "arm64")
+	if err != nil || got != filepath.Join(d, "agent-workstream-darwin-arm64-v9.8.7") {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if b, _ := os.ReadFile(got); string(b) != "bin" {
+		t.Fatalf("downloaded %q", b)
+	}
+	// A source build never downloads.
+	if _, err := pickBinary(ProvisionOptions{DistDir: t.TempDir(), Version: "dev"}, "darwin", "arm64"); err == nil {
+		t.Fatal("a source build fetched a release")
 	}
 }

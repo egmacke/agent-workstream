@@ -16,24 +16,24 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/store"
-	"github.com/egmacke/agent-tracker/internal/vault"
-	"github.com/egmacke/agent-tracker/internal/web"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/store"
+	"github.com/egmacke/agent-workstream/internal/vault"
+	"github.com/egmacke/agent-workstream/internal/web"
 )
 
-// secretMode is AGENT_TRACKER_SECRETS (keyring, file or auto). Commands
+// secretMode is AGENT_WORKSTREAM_SECRETS (keyring, file or auto). Commands
 // run from a terminal fall back to the service's env file so they choose
 // the same store as the service.
 func secretMode(paths map[string]string) string {
-	if v, ok := os.LookupEnv("AGENT_TRACKER_SECRETS"); ok {
+	if v, ok := os.LookupEnv("AGENT_WORKSTREAM_SECRETS"); ok {
 		return v
 	}
 	b, _ := os.ReadFile(paths["env"])
 	for _, l := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "AGENT_TRACKER_SECRETS="); ok {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "AGENT_WORKSTREAM_SECRETS="); ok {
 			return strings.Trim(v, `"'`)
 		}
 	}
@@ -91,12 +91,12 @@ func setupCmd(args []string) int {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	st, err := openStoreWithVault(paths, log)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker setup:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream setup:", err)
 		return 1
 	}
 	defer st.Close()
 	if err := seed(st, false, false); err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker setup:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream setup:", err)
 		return 1
 	}
 	wss, _ := st.Workspaces()
@@ -111,11 +111,11 @@ func setupCmd(args []string) int {
 	}
 	ws, ok := st.Workspace(id)
 	if !ok || ws.Demo {
-		fmt.Fprintf(os.Stderr, "agent-tracker setup: no workspace %q (demo workspaces need no credentials)\n", id)
+		fmt.Fprintf(os.Stderr, "agent-workstream setup: no workspace %q (demo workspaces need no credentials)\n", id)
 		return 2
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintln(os.Stderr, "agent-tracker setup: run this in a terminal (tokens are read without echo), or use the dashboard's setup dialog")
+		fmt.Fprintln(os.Stderr, "agent-workstream setup: run this in a terminal (tokens are read without echo), or use the dashboard's setup dialog")
 		return 2
 	}
 	cm := claude.New(claude.Config{Host: "setup"}, st, log)
@@ -179,7 +179,7 @@ func setupCmd(args []string) int {
 		b, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Println()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker setup:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream setup:", err)
 			return 1
 		}
 		allow := yes(fmt.Sprintf("  Allow the dashboard to make changes in %s (comment, change state, review, merge)?", p),
@@ -191,7 +191,7 @@ func setupCmd(args []string) int {
 	}
 	res, err := a.Setup(context.Background(), ws.ID, input)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker setup:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream setup:", err)
 		return 1
 	}
 	failed := false
@@ -237,12 +237,12 @@ func webPasswordCmd(args []string) int {
 		return 0
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintln(os.Stderr, "agent-tracker web-password: run this in a terminal (input is hidden)")
+		fmt.Fprintln(os.Stderr, "agent-workstream web-password: run this in a terminal (input is hidden)")
 		return 2
 	}
 	st, err := store.Open(paths["db"])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker web-password:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream web-password:", err)
 		return 1
 	}
 	defer st.Close()
@@ -254,11 +254,11 @@ func webPasswordCmd(args []string) int {
 	}
 	pw := read("New password for network access (at least 12 characters): ")
 	if read("Repeat it: ") != pw {
-		fmt.Fprintln(os.Stderr, "agent-tracker web-password: the passwords differ")
+		fmt.Fprintln(os.Stderr, "agent-workstream web-password: the passwords differ")
 		return 1
 	}
 	if err := web.SetWebPassword(st, pw); err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker web-password:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream web-password:", err)
 		return 1
 	}
 	fmt.Println("Password set; browsers signed in over the network must sign in again.")

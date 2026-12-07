@@ -8,10 +8,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/peer"
-	"github.com/egmacke/agent-tracker/internal/store"
-	"github.com/egmacke/agent-tracker/internal/web"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/peer"
+	"github.com/egmacke/agent-workstream/internal/store"
+	"github.com/egmacke/agent-workstream/internal/web"
 )
 
 // slogStd routes net/http's own log lines (TLS handshake failures from
@@ -19,14 +19,14 @@ import (
 func slogStd(l *slog.Logger) *log.Logger { return slog.NewLogLogger(l.Handler(), slog.LevelDebug) }
 
 const peerUsage = `usage:
-  agent-tracker peer id                                   print this instance's certificate fingerprint
-  agent-tracker peer allow <fingerprint> --name N [--control]
+  agent-workstream peer id                                   print this instance's certificate fingerprint
+  agent-workstream peer allow <fingerprint> --name N [--control]
                                                           let another instance connect (read-only unless --control)
-  agent-tracker peer revoke <fingerprint>                 remove an allowed instance
-  agent-tracker peer add <id> <host:port> <fingerprint> [--name N] [--workspace W]
+  agent-workstream peer revoke <fingerprint>                 remove an allowed instance
+  agent-workstream peer add <id> <host:port> <fingerprint> [--name N] [--workspace W]
                                                           mirror another instance's sessions here
-  agent-tracker peer remove <id>                          stop mirroring an instance
-  agent-tracker peer list                                 show both lists
+  agent-workstream peer remove <id>                          stop mirroring an instance
+  agent-workstream peer list                                 show both lists
 Common flag: --db <path> (default: XDG data dir)`
 
 func peerCmd(args []string) int {
@@ -54,7 +54,7 @@ func peerCmd(args []string) int {
 	if sub == "id" {
 		id, err := peer.LoadOrCreate(filepath.Join(paths["config"], "peer"))
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker peer:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream peer:", err)
 			return 1
 		}
 		fmt.Printf("fingerprint  %s\n             (%s)\ncertificate  %s\n", id.Fingerprint, peer.Pretty(id.Fingerprint), id.CertPath)
@@ -65,7 +65,7 @@ func peerCmd(args []string) int {
 	}
 	st, err := store.Open(*db)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker peer:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream peer:", err)
 		return 1
 	}
 	defer st.Close()
@@ -83,11 +83,11 @@ func peerCmd(args []string) int {
 		}
 		fp, err := peer.Normalize(pos[0])
 		if err != nil || *name == "" {
-			fmt.Fprintln(os.Stderr, "agent-tracker peer allow: a valid fingerprint and --name are required")
+			fmt.Fprintln(os.Stderr, "agent-workstream peer allow: a valid fingerprint and --name are required")
 			return 2
 		}
 		if err := web.UpsertGrant(st.PeerGrants, st.SavePeerGrants, core.PeerGrant{Name: *name, Fingerprint: fp, Control: *control}); err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker peer:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream peer:", err)
 			return 1
 		}
 		st.Audit("peer.grant", fmt.Sprintf("%s %s control=%v (cli)", *name, fp, *control))
@@ -98,7 +98,7 @@ func peerCmd(args []string) int {
 		}
 		fp, err := peer.Normalize(pos[0])
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker peer revoke:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream peer revoke:", err)
 			return 2
 		}
 		var keep []core.PeerGrant
@@ -116,11 +116,11 @@ func peerCmd(args []string) int {
 		}
 		fp, err := peer.Normalize(pos[2])
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker peer add:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream peer add:", err)
 			return 2
 		}
 		if err := web.ValidatePeerAddr(pos[1]); err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker peer add:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream peer add:", err)
 			return 2
 		}
 		p := core.Peer{ID: pos[0], Name: firstOr(*name, pos[0]), Addr: pos[1], Fingerprint: fp, Enabled: true, Workspace: *ws}

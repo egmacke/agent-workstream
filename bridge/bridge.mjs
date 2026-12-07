@@ -1,4 +1,4 @@
-// agent-tracker Claude bridge.
+// agent-workstream Claude bridge.
 //
 // A small child process the Go server starts on demand. It drives Claude
 // Code sessions through the official Claude Agent SDK and speaks
@@ -113,7 +113,7 @@ async function start(cmd) {
   if (cmd.model) options.model = cmd.model;
   if (cmd.claudePath) options.pathToClaudeCodeExecutable = cmd.claudePath;
   if (cmd.env) options.env = { ...process.env, ...cmd.env };
-  // The dashboard's own assistant gets the agent-tracker MCP server and
+  // The dashboard's own assistant gets the agent-workstream MCP server and
   // a note about where it runs; ordinary sessions never set these.
   if (cmd.mcpServers) options.mcpServers = cmd.mcpServers;
   if (cmd.appendSystemPrompt) options.systemPrompt = { ...options.systemPrompt, append: cmd.appendSystemPrompt };

@@ -70,7 +70,7 @@ func TestVerify(t *testing.T) {
 func TestUnpackKeepsInsideAndSkipsLinks(t *testing.T) {
 	dir := t.TempDir()
 	a := archive(t,
-		entry{name: "agent-tracker", body: "bin", mode: 0o755},
+		entry{name: "agent-workstream", body: "bin", mode: 0o755},
 		entry{name: "bridge/bridge.mjs", body: "js", mode: 0o644},
 		entry{name: "../escape", body: "x", mode: 0o644},
 		entry{name: "/abs", body: "x", mode: 0o644},
@@ -79,7 +79,7 @@ func TestUnpackKeepsInsideAndSkipsLinks(t *testing.T) {
 	if err := Unpack(a, dir); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(filepath.Join(dir, "agent-tracker"))
+	st, err := os.Stat(filepath.Join(dir, "agent-workstream"))
 	if err != nil || st.Mode().Perm()&0o100 == 0 {
 		t.Fatalf("binary not executable: %v %v", st, err)
 	}
@@ -130,7 +130,7 @@ func Serve(t *testing.T, tag string, files map[string][]byte) string {
 }
 
 func TestLatestAndFetch(t *testing.T) {
-	a := archive(t, entry{name: "agent-tracker", body: "bin", mode: 0o755})
+	a := archive(t, entry{name: "agent-workstream", body: "bin", mode: 0o755})
 	name := ArchiveName("v0.3.0", "linux_arm64")
 	src := Source{BaseURL: Serve(t, "v0.3.0", map[string][]byte{name: a, "checksums.txt": []byte(sum(a) + "  " + name + "\n")})}
 	tag, err := src.Latest(context.Background())

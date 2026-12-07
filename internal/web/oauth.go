@@ -81,8 +81,8 @@ func (s *Server) notionLoginStart(w http.ResponseWriter, r *http.Request) {
 
 var callbackPage = template.Must(template.New("cb").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={{.Next}}">
-<title>agent-tracker: {{.Provider}}</title><link rel="stylesheet" href="/static/app.css"></head>
-<body class="login"><main class="login-box"><h1>agent-tracker</h1>
+<title>agent-workstream: {{.Provider}}</title><link rel="stylesheet" href="/static/app.css"></head>
+<body class="login"><main class="login-box"><h1>agent-workstream</h1>
 {{if .Error}}<p class="err" role="alert">{{.Error}}</p>{{else}}<p>{{.Provider}} is connected.</p>{{end}}
 <p><a href="{{.Next}}">Back to the dashboard</a></p></main></body></html>`))
 

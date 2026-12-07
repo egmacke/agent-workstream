@@ -110,7 +110,7 @@ func (c *Client) post(ctx context.Context, u string, form url.Values, body any, 
 	}
 	req.Header.Set("Content-Type", ct)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "agent-tracker/1 (local dashboard)")
+	req.Header.Set("User-Agent", "agent-workstream/1 (local dashboard)")
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -389,7 +389,7 @@ func (c *Client) RegisterShortcut(ctx context.Context, redirectURI string) (stri
 		Message   string `json:"message"`
 	}
 	body := map[string]any{
-		"client_name":                "agent-tracker",
+		"client_name":                "agent-workstream",
 		"redirect_uris":              []string{redirectURI},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},

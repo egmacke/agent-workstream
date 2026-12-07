@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egmacke/agent-tracker/internal/connectors"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/vault"
+	"github.com/egmacke/agent-workstream/internal/connectors"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/vault"
 )
 
 func TestDemoWritesApplyOnSync(t *testing.T) {

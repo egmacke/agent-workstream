@@ -14,12 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/peer"
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/peer"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
-// Peers: other agent-tracker instances. A peer stays authoritative for its
+// Peers: other agent-workstream instances. A peer stays authoritative for its
 // own sessions: this dashboard mirrors them (ids prefixed "peer:<id>:")
 // and forwards control actions, which the peer validates and applies
 // exactly as if they came from its own browser. All traffic is mutual

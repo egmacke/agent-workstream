@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // Remote Control (claude.ai/code and the Claude apps) can drive a session

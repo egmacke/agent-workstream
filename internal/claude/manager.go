@@ -21,9 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/peer"
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/peer"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
 // Config for the manager.
@@ -40,8 +40,8 @@ type Config struct {
 	SSHPath      string // ssh client for remote environments
 	// Version is this build's version; SSH hosts with another are updated.
 	Version string
-	// DistDir holds agent-tracker builds for other platforms, copied to
-	// SSH hosts that need them (agent-tracker-<os>-<arch>).
+	// DistDir holds agent-workstream builds for other platforms, copied to
+	// SSH hosts that need them (agent-workstream-<os>-<arch>).
 	DistDir string
 	// HookToken seeds per-environment tokens for hooks relayed by remote nodes.
 	HookToken string
@@ -187,7 +187,7 @@ type Capabilities struct {
 func (m *Manager) Detect(ctx context.Context) Capabilities {
 	c := Capabilities{CheckedAt: time.Now(), ClaudePath: m.cfg.ClaudePath}
 	if m.cfg.ClaudePath == "" {
-		c.AgentsError = "claude CLI not found on PATH (set AGENT_TRACKER_CLAUDE)"
+		c.AgentsError = "claude CLI not found on PATH (set AGENT_WORKSTREAM_CLAUDE)"
 	} else {
 		if out, err := m.run(ctx, 5*time.Second, nil, "--version"); err == nil {
 			c.ClaudeVersion = strings.TrimSpace(string(out))
@@ -240,14 +240,14 @@ func (m *Manager) matrix(c Capabilities) []Capability {
 			Read: "hooks only", Control: "no", Handoff: "the app itself", Via: "claude agents --json, hooks"},
 		{Type: "Cloud / web sessions (claude.ai/code)", Discovery: "no — no documented list API", Status: "no", Read: "no",
 			Control: "no", Handoff: "open claude.ai/code or a pasted session URL", Via: "browser handoff only", Notes: "Not claimed. Cloud sessions are not discovered; open claude.ai/code to view them."},
-		{Type: "Remote hosts over SSH (agent-tracker node)", Discovery: "yes: claude agents --json on the host, plus relayed hooks (opt-in)", Status: "as local",
+		{Type: "Remote hosts over SSH (agent-workstream node)", Discovery: "yes: claude agents --json on the host, plus relayed hooks (opt-in)", Status: "as local",
 			Read:    "hooks (relayed), SDK history, SDK stream for dashboard-started sessions",
 			Control: "dashboard-started or resumed sessions: follow-up, answer, allow/deny, interrupt, resume. Terminal sessions: no (same rule as local)",
-			Handoff: "ssh -t <host> claude attach <id>, or Remote Control", Via: "system ssh client (encrypted, host key checked) running `agent-tracker node`",
+			Handoff: "ssh -t <host> claude attach <id>, or Remote Control", Via: "system ssh client (encrypted, host key checked) running `agent-workstream node`",
 			Notes: "Opt-in per environment. Use a key restricted with a forced command for least privilege."},
-		{Type: "Other agent-tracker instances (peers)", Discovery: "everything the peer discovers (its local and SSH hosts)", Status: "the peer's, marked stale if it is unreachable",
+		{Type: "Other agent-workstream instances (peers)", Discovery: "everything the peer discovers (its local and SSH hosts)", Status: "the peer's, marked stale if it is unreachable",
 			Read: "the peer's, including transcripts it holds", Control: "what the peer can control, if it granted this dashboard control",
-			Handoff: "the peer's handoff", Via: "mutual TLS 1.3 with both certificates pinned (agent-tracker --peer-listen)",
+			Handoff: "the peer's handoff", Via: "mutual TLS 1.3 with both certificates pinned (agent-workstream --peer-listen)",
 			Notes: "Opt-in on both sides: the peer allows this dashboard's fingerprint; this dashboard pins the peer's."},
 		{Type: "Other machines (hooks only)", Discovery: "only hosts that are explicitly enrolled (send hooks to this dashboard)", Status: "via hooks", Read: "hooks",
 			Control: "no", Handoff: "Remote Control URL", Via: "enrolled hooks over an SSH tunnel", Notes: "Prefer an SSH environment, which also relays hooks."},
@@ -419,7 +419,7 @@ type agentEntry struct {
 	Status     string   `json:"status"`
 	State      string   `json:"state"`
 	WaitingFor string   `json:"waitingFor"`
-	Git        *GitInfo `json:"git,omitempty"` // set by agent-tracker node on remote hosts
+	Git        *GitInfo `json:"git,omitempty"` // set by agent-workstream node on remote hosts
 	// BridgeSessionID is the Remote Control session id, from the process's
 	// session record (see rcfile.go). BridgeChecked is true when that record
 	// was read, so an empty id means Remote Control is off.

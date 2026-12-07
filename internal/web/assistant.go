@@ -6,16 +6,16 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/mcpserver"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/mcpserver"
 )
 
 const assistantSetting = "assistant.session"
 
 // assistantPrompt is appended to Claude Code's system prompt for the
 // dashboard's own assistant.
-const assistantPrompt = `You are the assistant built into agent-tracker, the user's dashboard of tickets, PRs and Claude Code agents. The user chats with you in a panel of the dashboard while looking at it.
-- Use the agent-tracker MCP tools to answer from live data and to drive the dashboard: call ui_state when the user says "this" or "here", and open what you discuss with ui_open.
+const assistantPrompt = `You are the assistant built into agent-workstream, the user's dashboard of tickets, PRs and Claude Code agents. The user chats with you in a panel of the dashboard while looking at it.
+- Use the agent-workstream MCP tools to answer from live data and to drive the dashboard: call ui_state when the user says "this" or "here", and open what you discuss with ui_open.
 - Reading and navigating need no confirmation. Starting, messaging or ending agents, answering their requests and changing tickets ask the user first through the panel: say briefly what you will do and why.
 - Your working directory is an empty scratch folder; work on code by starting agents in real checkouts (see checkouts), not by editing files yourself.
 - Keep replies short: the panel is small. Refer to tickets by their reference (sc-123) and agents by name.`
@@ -29,9 +29,9 @@ func (s *Server) LocalURL() string {
 	return "http://127.0.0.1:" + port
 }
 
-// mcpEnv is what the agent-tracker MCP server needs to reach this dashboard.
+// mcpEnv is what the agent-workstream MCP server needs to reach this dashboard.
 func (s *Server) mcpEnv() map[string]string {
-	return map[string]string{"AGENT_TRACKER_URL": s.LocalURL(), "AGENT_TRACKER_TOKEN": s.APIToken}
+	return map[string]string{"AGENT_WORKSTREAM_URL": s.LocalURL(), "AGENT_WORKSTREAM_TOKEN": s.APIToken}
 }
 
 type assistantView struct {
@@ -109,11 +109,11 @@ func (s *Server) assistantStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, assistantView{ID: sess.ID, Controllable: true})
 }
 
-// GET /api/mcp: how to add agent-tracker's MCP server to Claude Code.
+// GET /api/mcp: how to add agent-workstream's MCP server to Claude Code.
 func (s *Server) mcpInfo(w http.ResponseWriter, r *http.Request) {
 	exe := s.SelfExe
 	if exe == "" {
-		exe = "agent-tracker"
+		exe = "agent-workstream"
 	}
 	writeJSON(w, 200, map[string]any{"name": mcpserver.Name, "command": "claude mcp add --scope user " + mcpserver.Name + " -- " + exe + " mcp",
 		"tools": len(mcpserver.ReadOnlyTools())})

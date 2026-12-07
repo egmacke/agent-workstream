@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/egmacke/agent-tracker/internal/release"
+	"github.com/egmacke/agent-workstream/internal/release"
 )
 
 func serving(t *testing.T, tag string) release.Source {

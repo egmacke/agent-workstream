@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Installs or upgrades agent-tracker from a published release.
+# Installs or upgrades agent-workstream from a published release.
 #
 #   curl -fsSL https://raw.githubusercontent.com/egmacke/agent-workstream/master/install.sh | sh
 #
@@ -9,7 +9,7 @@
 #   curl -fsSL .../install.sh | sh -s -- --no-lan
 #
 # Environment:
-#   AGENT_TRACKER_VERSION   tag to install, e.g. v0.2.0 (default: the latest release)
+#   AGENT_WORKSTREAM_VERSION   tag to install, e.g. v0.2.0 (default: the latest release)
 #
 # The archive is checked against the release's own checksums.txt before it is
 # unpacked. Nothing is installed that could not be verified, and root is never
@@ -19,7 +19,7 @@
 set -eu
 
 REPO="egmacke/agent-workstream"
-NAME="agent-tracker"
+NAME="agent-workstream"
 
 log() { printf '%s\n' "$*" >&2; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
@@ -81,7 +81,7 @@ command -v systemctl >/dev/null 2>&1 || die "systemd is required (on WSL, set sy
 command -v bash >/dev/null 2>&1 || die "bash is required"
 
 platform=$(detect_platform)
-version="${AGENT_TRACKER_VERSION:-}"
+version="${AGENT_WORKSTREAM_VERSION:-}"
 if [ -z "$version" ]; then
 	log "Resolving the latest release..."
 	url=$(resolve_latest) || die "could not reach github.com"

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // demoDriver simulates controllable sessions so the approval, question and

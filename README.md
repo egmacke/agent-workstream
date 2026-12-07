@@ -1,4 +1,4 @@
-# agent-tracker
+# agent-workstream
 
 A single-user, local web dashboard for your work: what you are working on, what is next, what needs your attention, and what your Claude agents are doing. It reads Shortcut, Notion and GitHub (and can make changes you ask for there), discovers Claude Code sessions, and lets you answer Claude prompts from the browser for the sessions it can control.
 
@@ -21,15 +21,29 @@ A single-user, local web dashboard for your work: what you are working on, what 
 
 ## Install
 
-You need Linux with systemd, and Go 1.23 or later to build. Node 18 or later is optional: it is needed only for controlling Claude sessions from the browser (the Agent SDK bridge). The Claude Code CLI is optional: it is needed for local session discovery.
+You need Linux with systemd; WSL works with systemd turned on (`systemd=true` under `[boot]` in `/etc/wsl.conf`). Node 18 or later is optional: it is needed only for controlling Claude sessions from the browser (the Agent SDK bridge). The Claude Code CLI is optional: it is needed for local session discovery.
+
+**From a release** (no Go needed). This installs the latest release for amd64 or arm64:
 
 ```bash
-git clone <this repo> agent-tracker && cd agent-tracker
+curl -fsSL https://raw.githubusercontent.com/egmacke/agent-workstream/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/egmacke/agent-workstream/master/install.sh | sh -s -- --no-lan   # with options
+AGENT_WORKSTREAM_VERSION=v0.2.0 sh install.sh                                                                # a chosen release
+```
+
+The script downloads the archive for your platform from [Releases](https://github.com/egmacke/agent-workstream/releases), checks it against the release's `checksums.txt` and runs the installer inside it. It refuses an archive it cannot verify. Each archive also carries build provenance: `gh attestation verify <archive> --repo egmacke/agent-workstream`.
+
+**From source** (Go 1.23 or later):
+
+```bash
+git clone https://github.com/egmacke/agent-workstream.git && cd agent-workstream
 ./scripts/install.sh            # build, install, enable and start the user service
 ./scripts/install.sh --demo     # the same, plus two demo workspaces with fixture data
 ./scripts/install.sh --no-lan   # loopback only: no network listener
 ./scripts/install.sh --no-boot  # start at login instead of at boot
 ```
+
+Both take the same options. The network setting is chosen on the first install (on unless `--no-lan`) and kept on later runs unless you pass `--lan` or `--no-lan`.
 
 Then open <http://127.0.0.1:7788/> on the machine itself, or `https://<machine>:7788/` from another device (see [Network access](#network-access)).
 
@@ -37,38 +51,51 @@ The installer does the following:
 
 | Step | Result |
 |---|---|
-| Build the binary | `~/.local/bin/agent-tracker` |
-| Install the Agent SDK bridge | `~/.local/share/agent-tracker/bridge/` (from `npm ci`) |
-| Write the service environment | `~/.config/agent-tracker/env`, with absolute paths to `node`, `claude` and `gh`, so the service does not depend on your shell |
-| Install the systemd user unit | `~/.config/systemd/user/agent-tracker.service` (restart-on-failure, logs in the journal) |
-| Run `agent-tracker doctor` through `systemd-run --user` | Shows that the service can find its dependencies and credentials outside an interactive shell |
+| Build (or copy the released) binary | `~/.local/bin/agent-workstream` |
+| Install the Agent SDK bridge | `~/.local/share/agent-workstream/bridge/` (from `npm ci`) |
+| Write the service environment | `~/.config/agent-workstream/env`, with absolute paths to `node`, `claude` and `gh`, so the service does not depend on your shell |
+| Install the systemd user unit | `~/.config/systemd/user/agent-workstream.service` (restart-on-failure, logs in the journal) |
+| Run `agent-workstream doctor` through `systemd-run --user` | Shows that the service can find its dependencies and credentials outside an interactive shell |
 | Set the network access password | Prompts for it (hidden) when run in a terminal and none is set |
 | Enable linger | The service starts at boot, before anyone logs in (`--no-boot` to skip) |
 | Enable and start the service | Running now and at every boot |
 
 | Task | Command |
 |---|---|
-| Update | `git pull && ./scripts/install.sh` (keeps your database and env file) |
+| Update | `agent-workstream upgrade`, or the **Update** button in the dashboard (release installs); `git pull && ./scripts/install.sh` (source installs). Both keep your database and env file |
+| Check for an update | `agent-workstream upgrade --check` |
 | Uninstall | `./scripts/uninstall.sh` (keeps data) or `./scripts/uninstall.sh --purge` (deletes data) |
-| Logs | `journalctl --user -u agent-tracker -f` |
-| Status | `systemctl --user status agent-tracker` |
+| Logs | `journalctl --user -u agent-workstream -f` |
+| Status | `systemctl --user status agent-workstream` |
 | Start at login only | `loginctl disable-linger "$USER"` |
-| Network access password | `agent-tracker web-password` |
-| Show paths | `agent-tracker paths` |
-| Check dependencies | `agent-tracker doctor` |
+| Network access password | `agent-workstream web-password` |
+| Show paths | `agent-workstream paths` |
+| Check dependencies | `agent-workstream doctor` |
+
+### Updates
+
+A release install checks GitHub for a newer release a minute after the service starts and every 6 hours after that. It sends one `HEAD` request to `github.com/egmacke/agent-workstream/releases/latest` and nothing about you or your data. When a newer release is out, an **Update to vX.Y.Z** button appears in the header. Settings → Updates shows the version, the last check, a link to the release notes, **Check now** and **Install**.
+
+Installing downloads and verifies the release, then runs its installer in a separate systemd unit, so the service restart at the end does not cut it short. Output goes to `~/.local/share/agent-workstream/upgrade.log`. Open tabs reload when the new version answers. From a terminal, `agent-workstream upgrade` does the same; `--version vX.Y.Z` picks a release, and `--force` reinstalls or goes back.
+
+Set `AGENT_WORKSTREAM_NO_UPDATE_CHECK=1` in `~/.config/agent-workstream/env` to turn the checks off. A build from source is never offered releases; `agent-workstream upgrade` replaces it with the latest release.
+
+SSH hosts follow the dashboard: when a host runs a different version, the dashboard installs its own version there (see [Remote hosts over SSH](#remote-hosts-over-ssh)). A release install downloads the build for a host's platform from the matching release the first time a host needs it.
+
+**Moving from agent-tracker.** This project used to be called agent-tracker. The first run of agent-workstream, or of either installer, stops and removes the `agent-tracker` service and moves its settings, data and state to the new directories, leaving a symlink at each old path. It also renames the database, maps `AGENT_TRACKER_*` variables to `AGENT_WORKSTREAM_*`, and moves desktop keyring entries the first time each is read. `~/.local/bin/agent-tracker` becomes a symlink to `agent-workstream`, so hooks and MCP settings that name it keep working. Network sign-ins are lost once because the cookie name changed.
 
 Paths follow XDG:
 
 | Path | Contents |
 |---|---|
-| `~/.config/agent-tracker/env` | Environment file for the service |
-| `~/.local/share/agent-tracker/agent-tracker.db` | Database (mode 0600): configuration, sealed tokens, cache, queues, links, session state |
-| `~/.config/agent-tracker/secret.key` | Key for tokens encrypted in the database (mode 0600; only when the desktop keyring is not used) |
+| `~/.config/agent-workstream/env` | Environment file for the service |
+| `~/.local/share/agent-workstream/agent-workstream.db` | Database (mode 0600): configuration, sealed tokens, cache, queues, links, session state |
+| `~/.config/agent-workstream/secret.key` | Key for tokens encrypted in the database (mode 0600; only when the desktop keyring is not used) |
 
 To try the app without installing it:
 
 ```bash
-go run ./cmd/agent-tracker serve --demo --db /tmp/at-demo.db   # http://127.0.0.1:7788
+go run ./cmd/agent-workstream serve --demo --db /tmp/at-demo.db   # http://127.0.0.1:7788
 ```
 
 ## First run in the browser
@@ -86,7 +113,7 @@ You do all setup in **Settings** (the `⚙` button, or press `,`). You do not ne
    - Repositories.
    - Environment roots.
    - Claude profile (`CLAUDE_CONFIG_DIR`).
-2. **Credentials.** On first run a **Set up credentials** dialog opens (also under Settings → Workspaces, or run `agent-tracker setup` in a terminal, which reads tokens without echo). Each token is checked with its provider (`whoami`), and the account it acts as fills in your identity. Only then is it stored, sealed (see [Credential storage](#credential-storage)). Tokens are never shown again or sent back to the browser. For each provider you also choose whether the dashboard may **make changes**; this is off by default and can be changed in Settings. Use least-privilege tokens:
+2. **Credentials.** On first run a **Set up credentials** dialog opens (also under Settings → Workspaces, or run `agent-workstream setup` in a terminal, which reads tokens without echo). Each token is checked with its provider (`whoami`), and the account it acts as fills in your identity. Only then is it stored, sealed (see [Credential storage](#credential-storage)). Tokens are never shown again or sent back to the browser. For each provider you also choose whether the dashboard may **make changes**; this is off by default and can be changed in Settings. Use least-privilege tokens:
 
    | Provider | Read-only | Additionally, to allow changes |
    |---|---|---|
@@ -165,7 +192,7 @@ Ticket detail shows:
 [Remote Control](https://code.claude.com/docs/en/remote-control) lets you continue a Claude session from claude.ai/code or the Claude app. The session panel connects a session to it:
 
 - When the session's Remote Control link is known, a **Remote Control ↗** link sits in the panel header. The dashboard finds the link by itself where it can:
-  - **From the session record.** Each running Claude Code process writes `sessions/<pid>.json` in its profile (`~/.claude` by default), and that record carries the Remote Control id while Remote Control is on. The dashboard reads it on each poll, locally and through `agent-tracker node` on SSH hosts. It checks that the record's pid and session id match the session first. The file is not a documented interface, so an unreadable or unfamiliar record is ignored. The link is cleared when the record shows Remote Control is off.
+  - **From the session record.** Each running Claude Code process writes `sessions/<pid>.json` in its profile (`~/.claude` by default), and that record carries the Remote Control id while Remote Control is on. The dashboard reads it on each poll, locally and through `agent-workstream node` on SSH hosts. It checks that the record's pid and session id match the session first. The file is not a documented interface, so an unreadable or unfamiliar record is ignored. The link is cleared when the record shows Remote Control is off.
   - **From the hooks** (the `X-Remote-Control-Session` header).
   - **From a link you paste.**
 - Otherwise, **Connect via Remote Control** lists the steps for that kind of session:
@@ -223,7 +250,7 @@ Your selected workspace, workstream and theme persist across restarts.
 
 - **It asks before changing anything.** Reading and navigating run straight away. Starting, messaging, interrupting or ending agents, answering their approvals and changing tickets show an approval card in the panel first.
 - **Dock it** to the left, right or bottom edge with the buttons in its header, and drag its inner edge to resize it. The browser remembers the dock, the size and whether the panel was open.
-- **Conversations persist.** It runs with your Claude login and settings in its own empty folder (`~/.local/share/agent-tracker/assistant`). After a restart, your next message resumes the last conversation; **New chat** starts over. The assistant's session is kept out of agent lists.
+- **Conversations persist.** It runs with your Claude login and settings in its own empty folder (`~/.local/share/agent-workstream/assistant`). After a restart, your next message resumes the last conversation; **New chat** starts over. The assistant's session is kept out of agent lists.
 - On phones the panel fills the screen, and a ticket or session it opens shows over it.
 
 ### Outages
@@ -242,8 +269,8 @@ What the app can see and do depends on the session type. The matrix below was ve
 | Subagents | Hooks (`SubagentStart/Stop`), SDK stream | Start / stop | Last message | Through the parent | Parent |
 | Desktop / IDE-started | If the local CLI process is listed; hooks if enrolled | As interactive | Hooks | No | The app |
 | Cloud / web (`claude.ai/code`) | **No**: there is no documented list API | No | No | No | Open claude.ai/code |
-| Remote hosts over SSH (`agent-tracker node`) | `claude agents --json` on the host; hooks relayed by the node (opt-in) | As local | As local, plus SDK history from the host | As local: **full control of sessions the dashboard starts or resumes there**; terminal sessions are not controlled | `ssh -t <host> claude attach <id>`, or Remote Control |
-| Other agent-tracker instances (peers) | Everything the peer discovers (its local and SSH hosts) | The peer's; stale when the peer is unreachable | The peer's, including transcripts it holds | What the peer can control, **if it granted this dashboard control** | The peer's |
+| Remote hosts over SSH (`agent-workstream node`) | `claude agents --json` on the host; hooks relayed by the node (opt-in) | As local | As local, plus SDK history from the host | As local: **full control of sessions the dashboard starts or resumes there**; terminal sessions are not controlled | `ssh -t <host> claude attach <id>`, or Remote Control |
+| Other agent-workstream instances (peers) | Everything the peer discovers (its local and SSH hosts) | The peer's; stale when the peer is unreachable | The peer's, including transcripts it holds | What the peer can control, **if it granted this dashboard control** | The peer's |
 | Other machines (hooks only) | Only explicitly enrolled hosts that send hooks (see below) | Hooks | Hooks | No | Remote Control URL |
 | Claude Managed Agents | Not configured; shown as a separate, disabled capability | — | — | — | — |
 
@@ -309,7 +336,7 @@ The same flow runs without credentials in demo mode: the demo session `sc-1042 r
 
 ### Remote hosts over SSH
 
-An SSH environment lets the dashboard discover, start and control Claude sessions on another machine. The dashboard runs `agent-tracker node` on the host through your system `ssh` client and talks to it over that connection's stdin and stdout.
+An SSH environment lets the dashboard discover, start and control Claude sessions on another machine. The dashboard runs `agent-workstream node` on the host through your system `ssh` client and talks to it over that connection's stdin and stdout.
 
 - **Encrypted and authenticated by SSH.** `BatchMode=yes`, so the connection never prompts. By default the host key must already be in `known_hosts`. You can choose *accept on first connection* (`accept-new`) per host. Agent, X11 and port forwarding are forced off whatever `~/.ssh/config` says. Aliases, keys, `ProxyJump` and other settings in `~/.ssh/config` still apply.
 - **Not a shell.** The node offers a fixed set of operations:
@@ -320,34 +347,34 @@ An SSH environment lets the dashboard discover, start and control Claude session
   - Agent SDK bridge commands
   
   The node picks its own `claude` binary. It ignores any binary path or environment variables sent by the dashboard. It checks the working directory itself, with symlinks resolved on the host.
-- **Two layers of roots.** The environment's allowed roots are checked on the host. The host can also set its own limit with `agent-tracker node --roots`, which applies even if the dashboard is misconfigured.
+- **Two layers of roots.** The environment's allowed roots are checked on the host. The host can also set its own limit with `agent-workstream node --roots`, which applies even if the dashboard is misconfigured.
 - **Same rules as local sessions.** Sessions the dashboard starts or resumes on the host are fully controllable. Terminal sessions are observed only, and resuming a live session is refused with 409. Duplicate and expired decisions are rejected.
-- **Outages and reboots.** By default `agent-tracker node` attaches to one long-lived node per user and dashboard environment (and per roots/hook configuration) on the host, starting it if needed. That node runs the Agent SDK sessions and the hook relay, so sessions are not tied to the SSH connection:
+- **Outages and reboots.** By default `agent-workstream node` attaches to one long-lived node per user and dashboard environment (and per roots/hook configuration) on the host, starting it if needed. That node runs the Agent SDK sessions and the hook relay, so sessions are not tied to the SSH connection:
   - **The connection drops** (network outage, laptop suspend, dashboard restart): sessions keep running on the host, and their prompts stay pending. SSH keepalives notice a dead link within about 30 s. The dashboard reconnects by itself, backing off from 1 s to 30 s with jitter (*Test connection* retries at once). It then replays the events it missed (numbered, up to 20,000 events or 32 MiB are kept) and re-attaches to its sessions. Meanwhile they show *reconnecting* and cannot be controlled.
   - **The host restarts** (or the node is killed): the dashboard sees a new node instance and marks the sessions it ran as *interrupted: the host restarted*, with their pending requests closed. You can resume them. With *Resume sessions that were working when the host restarted* turned on for the environment, sessions that were working are resumed automatically with a note asking Claude to check the state of its work and continue. This happens at once, at most 3 times per session per day. With it off, sessions that were working are resumed the next time someone opens the dashboard, so a person is around when they start again.
   - **Limits.** With no dashboard attached, the node exits after 10 minutes if no sessions run. After 24 hours it stops its sessions and exits, so agents do not run unwatched indefinitely (`--idle-exit`, `--detached-limit`).
-  - **Isolation.** The node listens on a unix socket in `~/.local/state/agent-tracker/run/` (`$XDG_STATE_HOME`; a private `0700` directory under the temp dir when that path is too long for a socket), and checks that the connecting process belongs to the same user. Nothing new listens on the network.
+  - **Isolation.** The node listens on a unix socket in `~/.local/state/agent-workstream/run/` (`$XDG_STATE_HOME`; a private `0700` directory under the temp dir when that path is too long for a socket), and checks that the connecting process belongs to the same user. Nothing new listens on the network.
   - **Survival requirements.** The node must outlive the SSH login. That is the default unless the host's logind sets `KillUserProcesses=yes`. In that case run `loginctl enable-linger` for the user on the host.
   - **Updates.** A node whose binary was replaced keeps running its sessions. Once none run, it exits and the dashboard reconnects to the new binary within seconds. Meanwhile new sessions are refused with a message to try again.
-  - Turn off *Keep sessions running when the connection drops* (`agent-tracker node --no-persist`) to tie sessions to the connection as before: they stop when it drops.
+  - Turn off *Keep sessions running when the connection drops* (`agent-workstream node --no-persist`) to tie sessions to the connection as before: they stop when it drops.
 - **Hooks without a tunnel.** Set a hook relay port and the node listens on the host's `127.0.0.1:<port>`. *Install hooks on host* then adds hooks to the host's Claude settings, and the node relays them over the SSH connection. Relayed hooks use a token derived for that environment, and only loopback `Host` headers are accepted. Prompts that arrive through hooks are shown but never answered.
 
 **Set up a host.** Nothing needs installing by hand. The host needs `sshd`, a POSIX shell, and Claude Code installed and logged in once.
 
 1. Add the host under **Settings → Remote**. Fill in the SSH host or alias and the allowed roots on the host. For hook relay, also give a port such as 7789.
-2. That's it. The dashboard connects. If agent-tracker is missing on the host, it installs it (*Install and update agent-tracker on the host automatically*, on by default):
+2. That's it. The dashboard connects. If agent-workstream is missing on the host, it installs it (*Install and update agent-workstream on the host automatically*, on by default):
    - It checks the host's OS and architecture.
-   - It copies agent-tracker to `~/.local/bin/agent-tracker`: this binary, or for another platform a build that `./scripts/install.sh` makes in `~/.local/share/agent-tracker/dist/` (linux/darwin, amd64/arm64).
-   - It installs the Agent SDK bridge in `~/.local/share/agent-tracker/bridge`. It uses `npm ci` when the host has Node.js 18+ and npm. Otherwise it copies the bridge with its `node_modules` from this machine.
-   - If the host has no Node.js, it copies this machine's `node` to `~/.local/share/agent-tracker/node/bin/node`. This works only when the OS and architecture match.
-   - It runs `agent-tracker node --check` and connects.
+   - It copies agent-workstream to `~/.local/bin/agent-workstream`: this binary, or for another platform a build that `./scripts/install.sh` makes in `~/.local/share/agent-workstream/dist/` (linux/darwin, amd64/arm64).
+   - It installs the Agent SDK bridge in `~/.local/share/agent-workstream/bridge`. It uses `npm ci` when the host has Node.js 18+ and npm. Otherwise it copies the bridge with its `node_modules` from this machine.
+   - If the host has no Node.js, it copies this machine's `node` to `~/.local/share/agent-workstream/node/bin/node`. This works only when the OS and architecture match.
+   - It runs `agent-workstream node --check` and connects.
    Each part is compared by SHA-256 first, so a host that is up to date costs one round trip. Nothing is installed system-wide, and no root access is needed.
-3. **Updates.** When the dashboard connects to a host running a different version, it updates the host the same way. Updates are attempted at most every 15 minutes per host. *Install agent-tracker on host* / *Update agent-tracker on host* on the host's card does the same on demand and shows each step.
+3. **Updates.** When the dashboard connects to a host running a different version, it updates the host the same way. Updates are attempted at most every 15 minutes per host. *Install agent-workstream on host* / *Update agent-workstream on host* on the host's card does the same on demand and shows each step.
 
 To do it from a terminal instead, for example before you restrict the key, run:
 
 ```bash
-agent-tracker remote setup [-p port] [-l user] [-i key] [-J jump] [--accept-new] [--binary path] [--no-bridge] myhost
+agent-workstream remote setup [-p port] [-l user] [-i key] [-J jump] [--accept-new] [--binary path] [--no-bridge] myhost
 ```
 
 **Spreading agents across machines.** Each host's card shows its capacity: CPUs, load, free memory, and how many sessions the dashboard runs there. The **Environment** list in *New Claude session* shows how busy each host is ("2 agents · 35% CPU busy"), or *unreachable*, so you can start the next agent on the machine with room.
@@ -355,12 +382,12 @@ agent-tracker remote setup [-p port] [-l user] [-i key] [-J jump] [--accept-new]
 **Least privilege (recommended).** Give the dashboard its own key and restrict that key on the host in `~/.ssh/authorized_keys`, so it can do nothing except run the node:
 
 ```text
-restrict,command="~/.local/bin/agent-tracker node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA... agent-tracker
+restrict,command="~/.local/bin/agent-workstream node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA... agent-workstream
 ```
 
-A restricted key cannot copy files, so the dashboard cannot install or update the host with it. The install reports this. Update such hosts with `agent-tracker remote setup` and an unrestricted key.
+A restricted key cannot copy files, so the dashboard cannot install or update the host with it. The install reports this. Update such hosts with `agent-workstream remote setup` and an unrestricted key.
 
-The systemd service has no ssh-agent. Use a key without a passphrase that is restricted as above, or set `SSH_AUTH_SOCK` in `~/.config/agent-tracker/env`. `AGENT_TRACKER_SSH` selects a different ssh client.
+The systemd service has no ssh-agent. Use a key without a passphrase that is restricted as above, or set `SSH_AUTH_SOCK` in `~/.config/agent-workstream/env`. `AGENT_WORKSTREAM_SSH` selects a different ssh client.
 
 **Verified here** with a throwaway `sshd` on a localhost port and the forced-command key above:
 - Discovery over SSH, including SDK history from the host.
@@ -370,11 +397,11 @@ The systemd service has no ssh-agent. Use a key without a passphrase that is res
 - Resuming a live terminal session was refused with 409.
 - After *End*, the session moved to history.
 
-### Other agent-tracker instances (peers)
+### Other agent-workstream instances (peers)
 
-A second agent-tracker, running as its own service on another machine, can be mirrored into this dashboard. It can also be controlled from here, if it allows that. The other instance keeps its own sessions and applies its own approved roots, permission-mode limits, and duplicate and expiry checks. This dashboard mirrors the state and forwards your actions. Mirrored ids are prefixed `peer:<id>:`.
+A second agent-workstream, running as its own service on another machine, can be mirrored into this dashboard. It can also be controlled from here, if it allows that. The other instance keeps its own sessions and applies its own approved roots, permission-mode limits, and duplicate and expiry checks. This dashboard mirrors the state and forwards your actions. Mirrored ids are prefixed `peer:<id>:`.
 
-- **Encryption and identity.** Peers use mutual TLS 1.3. Each instance has a self-signed ECDSA P-256 certificate in `~/.config/agent-tracker/peer/` (private key mode 0600). Each side pins the other's SHA-256 fingerprint, so no certificate authority is trusted. The peer listener rejects:
+- **Encryption and identity.** Peers use mutual TLS 1.3. Each instance has a self-signed ECDSA P-256 certificate in `~/.config/agent-workstream/peer/` (private key mode 0600). Each side pins the other's SHA-256 fingerprint, so no certificate authority is trusted. The peer listener rejects:
   - plain HTTP
   - TLS 1.2
   - a client without a certificate
@@ -386,17 +413,17 @@ A second agent-tracker, running as its own service on another machine, can be mi
 
 **Pair two instances:**
 
-1. On the machine to be mirrored (the "box"), turn on the peer listener. Add `AGENT_TRACKER_PEER_LISTEN=0.0.0.0:7790` to `~/.config/agent-tracker/env`, or use an address on a VPN such as Tailscale. Then restart the service.
-2. Print each instance's fingerprint by running `agent-tracker peer id` on both machines. Compare them over a channel you trust.
+1. On the machine to be mirrored (the "box"), turn on the peer listener. Add `AGENT_WORKSTREAM_PEER_LISTEN=0.0.0.0:7790` to `~/.config/agent-workstream/env`, or use an address on a VPN such as Tailscale. Then restart the service.
+2. Print each instance's fingerprint by running `agent-workstream peer id` on both machines. Compare them over a channel you trust.
 3. On the box, allow this dashboard. Use Settings → Remote → *Allowed to connect here*, or run:
 
    ```bash
-   agent-tracker peer allow <laptop fingerprint> --name laptop [--control]
+   agent-workstream peer allow <laptop fingerprint> --name laptop [--control]
    ```
 4. On this dashboard, add the box. Use Settings → Remote → *Mirrored here*, or run:
 
    ```bash
-   agent-tracker peer add box box.example:7790 <box fingerprint> --name "Build box"
+   agent-workstream peer add box box.example:7790 <box fingerprint> --name "Build box"
    ```
 
    Then click *Test connection*.
@@ -405,7 +432,7 @@ Only the peer port needs to be reachable. The dashboard UI stays on loopback on 
 
 **SSH host or peer?**
 - Use an **SSH environment** when you can SSH to the machine and it does not need its own dashboard.
-- Use a **peer** when the machine runs agent-tracker anyway, with its own hooks, history and approvals, or when SSH access is not available.
+- Use a **peer** when the machine runs agent-workstream anyway, with its own hooks, history and approvals, or when SSH access is not available.
 
 They combine: a peer's SSH hosts appear here through the peer.
 
@@ -425,13 +452,13 @@ They combine: a peer's SSH hosts appear here through the peer.
 
 ### MCP server: the dashboard as Claude Code tools
 
-`agent-tracker mcp` is a Model Context Protocol server over stdio. It gives any Claude Code session the assistant panel's tools. Add it once:
+`agent-workstream mcp` is a Model Context Protocol server over stdio. It gives any Claude Code session the assistant panel's tools. Add it once:
 
 ```bash
-claude mcp add --scope user agent-tracker -- ~/.local/bin/agent-tracker mcp
+claude mcp add --scope user agent-workstream -- ~/.local/bin/agent-workstream mcp
 ```
 
-Settings → Claude shows this command with the right path. The server finds the running dashboard through `~/.local/share/agent-tracker/api.json`. The dashboard writes that file at start-up with its loopback URL and a local API token, readable only by you. To point it elsewhere, use `--url` and `--token` (or `AGENT_TRACKER_URL` and `AGENT_TRACKER_TOKEN`).
+Settings → Claude shows this command with the right path. The server finds the running dashboard through `~/.local/share/agent-workstream/api.json`. The dashboard writes that file at start-up with its loopback URL and a local API token, readable only by you. To point it elsewhere, use `--url` and `--token` (or `AGENT_WORKSTREAM_URL` and `AGENT_WORKSTREAM_TOKEN`).
 
 | Tool | Does |
 |---|---|
@@ -455,22 +482,22 @@ Transcripts are kept only for sessions the dashboard hosts, at most 400 entries 
 
 ## Network access
 
-The installer sets `AGENT_TRACKER_ADDR=0.0.0.0:7788`, so the main UI listens on every interface, on one port:
+The installer sets `AGENT_WORKSTREAM_ADDR=0.0.0.0:7788`, so the main UI listens on every interface, on one port:
 
 | Client | Protocol | Sign-in |
 |---|---|---|
 | This machine, via `127.0.0.1` / `localhost` | HTTP (or HTTPS) | none |
 | Any other device | HTTPS only: plain HTTP gets a redirect to `https://` on the same port and no content | password |
 
-To keep the dashboard on this machine only, set `AGENT_TRACKER_ADDR=127.0.0.1:7788` (or re-run the installer with `--no-lan`). `AGENT_TRACKER_LAN_LISTEN` can still add network access on a separate port while the main address stays on loopback.
+To keep the dashboard on this machine only, set `AGENT_WORKSTREAM_ADDR=127.0.0.1:7788` (or re-run the installer with `--no-lan`). `AGENT_WORKSTREAM_LAN_LISTEN` can still add network access on a separate port while the main address stays on loopback.
 
-- **Encrypted.** Only TLS 1.3. Plain HTTP and older TLS versions are refused. By default the certificate is self-signed and generated in `~/.config/agent-tracker/web/`, for the host name, `<host>.local` and the machine's addresses. Browsers warn about it once: check that the fingerprint they show matches the one in Settings → Network access, or in the log line `network listener`. To use your own certificate, set `AGENT_TRACKER_TLS_CERT` and `AGENT_TRACKER_TLS_KEY`.
-- **Password sign-in.** Set the password with `agent-tracker web-password` or in Settings → Network access on the loopback address. It must be at least 12 characters and is stored as a PBKDF2-SHA256 hash (600,000 iterations). Until a password is set, nobody can sign in over the network. Setting a new password signs every browser out, including from the CLI while the service runs.
+- **Encrypted.** Only TLS 1.3. Plain HTTP and older TLS versions are refused. By default the certificate is self-signed and generated in `~/.config/agent-workstream/web/`, for the host name, `<host>.local` and the machine's addresses. Browsers warn about it once: check that the fingerprint they show matches the one in Settings → Network access, or in the log line `network listener`. To use your own certificate, set `AGENT_WORKSTREAM_TLS_CERT` and `AGENT_WORKSTREAM_TLS_KEY`.
+- **Password sign-in.** Set the password with `agent-workstream web-password` or in Settings → Network access on the loopback address. It must be at least 12 characters and is stored as a PBKDF2-SHA256 hash (600,000 iterations). Until a password is set, nobody can sign in over the network. Setting a new password signs every browser out, including from the CLI while the service runs.
 - **Sessions.** Signing in sets a `__Host-` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`) that lasts 30 days. The database stores only its hash. *Sign out* ends it.
 - **Brute force.** Sign-in is refused for 15 minutes after 5 failures from an address, or 30 failures overall. At most 2 passwords are checked at once; further attempts get HTTP 429. Every attempt is audited.
-- **Same protections as loopback.** Writes still need a same-origin `https` `Origin` header and the `X-Agent-Tracker` header. Requests whose `Host` is not this machine's name or address are refused (add others to `AGENT_TRACKER_ALLOWED_HOSTS`). HSTS is sent.
+- **Same protections as loopback.** Writes still need a same-origin `https` `Origin` header and the `X-Agent-Workstream` header. Requests whose `Host` is not this machine's name or address are refused (add others to `AGENT_WORKSTREAM_ALLOWED_HOSTS`). HSTS is sent.
 - **Kept local.** Claude hooks, changing the password and granting peers control are accepted only on loopback.
-- **Turning it off.** Re-run the installer with `--no-lan`, or set `AGENT_TRACKER_ADDR=127.0.0.1:7788` in `~/.config/agent-tracker/env` and restart the service. A host firewall can narrow it further, for example to your LAN.
+- **Turning it off.** Re-run the installer with `--no-lan`, or set `AGENT_WORKSTREAM_ADDR=127.0.0.1:7788` in `~/.config/agent-workstream/env` and restart the service. A host firewall can narrow it further, for example to your LAN.
 
 Anyone who signs in can do everything the dashboard can: answer Claude prompts, start sessions in approved roots and, if allowed, change Shortcut, GitHub and Notion. Use a strong password.
 
@@ -498,7 +525,7 @@ Demo workspaces apply changes to their in-memory fixtures only.
 
 For GitHub and Notion, OAuth uses an app that **you** register, so no third party holds a client secret for your data. For Shortcut the dashboard registers itself as a public client (no secret exists). Its tokens go into the same sealed store as pasted tokens, are never sent to the browser, and are renewed automatically shortly before they expire. If a provider refuses a token, the dashboard renews it once and retries. If renewal is impossible (the grant was revoked, or not used for months), the sync error says to sign in again.
 
-**GitHub (device flow).** Nothing on GitHub needs to reach this machine, so this works over SSH, from the network UI, or from `agent-tracker setup`.
+**GitHub (device flow).** Nothing on GitHub needs to reach this machine, so this works over SSH, from the network UI, or from `agent-workstream setup`.
 
 1. Create a **GitHub App** (recommended: Settings → Developer settings → GitHub Apps → New). A callback URL is not used; enter any URL you own. Under *Identifying and authorizing users*, tick **Enable Device Flow**. Give it repository permissions: *Pull requests*, *Contents*, *Metadata*, *Actions*, *Checks*, *Commit statuses* (read); for changes, *Pull requests* and *Actions* (write), and *Contents* (write) to merge. Install it on only the repositories this workspace tracks. A user token can never do more than both the app and you can.
    Or create an **OAuth App** with device flow enabled. It asks for the `repo` scope, which covers all your repositories, so prefer the GitHub App.
@@ -518,26 +545,26 @@ For GitHub and Notion, OAuth uses an app that **you** register, so no third part
 
 Shortcut documents only API tokens for its REST API; its OAuth server is the one its MCP server uses. If Shortcut's API refuses the OAuth token, the sign-in fails at the identity check with nothing stored, and an API token still works.
 
-The redirect back carries no sign-in cookie (it comes from notion.com or shortcut.com, and the cookie is `SameSite=Strict`). It is accepted only with the single-use `state` that the dashboard issued to a signed-in user less than 10 minutes before. In a terminal, `agent-tracker setup` prints the Notion address, then asks you to paste the address the browser lands on.
+The redirect back carries no sign-in cookie (it comes from notion.com or shortcut.com, and the cookie is `SameSite=Strict`). It is accepted only with the single-use `state` that the dashboard issued to a signed-in user less than 10 minutes before. In a terminal, `agent-workstream setup` prints the Notion address, then asks you to paste the address the browser lands on.
 
 ### Credential storage
 
-`AGENT_TRACKER_SECRETS` (in `~/.config/agent-tracker/env`) chooses where tokens are kept:
+`AGENT_WORKSTREAM_SECRETS` (in `~/.config/agent-workstream/env`) chooses where tokens are kept:
 
 - `file` is what the installer sets, because the service starts at boot, before a desktop login could unlock the keyring.
 - `auto` (the default without the installer): the desktop keyring through the Secret Service (GNOME Keyring, KWallet) when it is available and unlocked, otherwise `file`.
 - `keyring`: always the desktop keyring. The database holds only a marker.
-- `file`: AES-256-GCM in the database, under a random key in `~/.config/agent-tracker/secret.key` (mode 0600; refused if other users can read it). Each ciphertext is bound to its workspace and provider. A copy of the database alone does not reveal the tokens.
+- `file`: AES-256-GCM in the database, under a random key in `~/.config/agent-workstream/secret.key` (mode 0600; refused if other users can read it). Each ciphertext is bound to its workspace and provider. A copy of the database alone does not reveal the tokens.
 
-Tokens stored in plain text by earlier versions are sealed automatically at start-up. If the service runs where the keyring stays locked (no graphical login, for example on a server or before you log in), use `file`, so the service can read tokens at boot. `agent-tracker doctor` shows which store is in use.
+Tokens stored in plain text by earlier versions are sealed automatically at start-up. If the service runs where the keyring stays locked (no graphical login, for example on a server or before you log in), use `file`, so the service can read tokens at boot. `agent-workstream doctor` shows which store is in use.
 
 ## Permissions and security
 
 - **Network clients need HTTPS and a password.** Only connections from loopback are served without a sign-in. Every other client must use TLS 1.3 and sign in; plain HTTP from them gets only a redirect (see [Network access](#network-access)). Requests with an unexpected `Host` header are rejected (DNS-rebinding protection).
-- **Browser writes** require a same-origin `Origin` header and an `X-Agent-Tracker` header. A cross-site page cannot send them without a CORS preflight, which the server never grants.
+- **Browser writes** require a same-origin `Origin` header and an `X-Agent-Workstream` header. A cross-site page cannot send them without a CORS preflight, which the server never grants.
 - **Content Security Policy:** `default-src 'self'`, with no inline script and no framing.
 - **Hooks** authenticate with a random per-install token, compared in constant time.
-- **The MCP server** calls the API with a second random token (`Authorization: Bearer`), accepted on loopback only. It is stored in `~/.local/share/agent-tracker/api.json`, readable only by you. The browser-driving endpoint accepts a fixed list of navigation actions, not script. The assistant runs read and navigation tools without asking; every tool that changes agents or tickets needs your approval in the panel.
+- **The MCP server** calls the API with a second random token (`Authorization: Bearer`), accepted on loopback only. It is stored in `~/.local/share/agent-workstream/api.json`, readable only by you. The browser-driving endpoint accepts a fixed list of navigation actions, not script. The assistant runs read and navigation tools without asking; every tool that changes agents or tickets needs your approval in the panel.
 - **Tokens** are sealed in the desktop keyring or encrypted in the database (see [Credential storage](#credential-storage)) and are never returned to the browser. They are validated with the provider before they are stored. Diagnostics redact them, and errors containing a token are scrubbed.
 - **Provider changes** are off per provider until you allow them, need an explicit confirmed action, are refused on conflicting state, and are audited (see [Changing Shortcut, GitHub and Notion](#changing-shortcut-github-and-notion)).
 - **Agent operations** apply only to sessions the dashboard registered and roots you approved. There is no general-purpose shell or command endpoint.
@@ -548,18 +575,18 @@ Tokens stored in plain text by earlier versions are sealed automatically at star
 
 ## Performance
 
-The figures below come from `agent-tracker bench`. It runs the real HTTP server in-process on a reproducible fixture of 1,000 tickets, 100 projects (50 epics and 50 Notion records), 250 PRs and 25 session records. One SSE client stays connected throughout, so the "visible tab" poll rate applies and background sync is enabled.
+The figures below come from `agent-workstream bench`. It runs the real HTTP server in-process on a reproducible fixture of 1,000 tickets, 100 projects (50 epics and 50 Notion records), 250 PRs and 25 session records. One SSE client stays connected throughout, so the "visible tab" poll rate applies and background sync is enabled.
 
 ```bash
-go build -o bin/agent-tracker ./cmd/agent-tracker
-./bin/agent-tracker bench --idle 5m --switches 300 --out docs/benchmark.md
+go build -o bin/agent-workstream ./cmd/agent-workstream
+./bin/agent-workstream bench --idle 5m --switches 300 --out docs/benchmark.md
 ```
 
 Measured results are in [docs/benchmark.md](docs/benchmark.md) and repeated here:
 
 - Date: 2026-12-03T18:05:31Z
 - Machine: mini-tower, Intel(R) Core(TM) i5-4440 CPU @ 3.10GHz, 4 CPUs, linux/amd64, Go go1.27.1
-- Command: `agent-tracker bench --idle 5m0s --switches 300`
+- Command: `agent-workstream bench --idle 5m0s --switches 300`
 - Fixture (synap-demo): 1000 stories, 50 epics + 50 Notion projects, 250 PRs; 25 fixture session records (+1 discovered live on this host, also polled)
 - Sync: fixture connectors on their normal schedule; Claude discovery polls `claude agents --json` every 15 s (watched-tab rate)
 
@@ -582,23 +609,23 @@ Integration overhead is reported separately and is not part of the server budget
 
 | Symptom | Fix |
 |---|---|
-| Page says "host not allowed" (421) | On this machine, open `http://127.0.0.1:7788`. From another device, use the machine's host name, `<host>.local` or one of its addresses. To use another name (a DNS alias, say), set `AGENT_TRACKER_ALLOWED_HOSTS=name:port` in the env file. |
-| "Local discovery unavailable" | `claude` was not found by the service, or it is too old for `claude agents --json`. Run `systemd-run --user --wait --pipe -p EnvironmentFile=$HOME/.config/agent-tracker/env ~/.local/bin/agent-tracker doctor`, then fix `AGENT_TRACKER_CLAUDE` or `PATH` in the env file. |
-| "Agent SDK bridge not installed" | Install Node and rerun `./scripts/install.sh`, or set `AGENT_TRACKER_NODE`. |
-| `the desktop keyring is locked` | Tokens were stored in the keyring, which is locked now. Log in to the desktop, or set `AGENT_TRACKER_SECRETS=file` in the env file and run `agent-tracker setup` again. |
+| Page says "host not allowed" (421) | On this machine, open `http://127.0.0.1:7788`. From another device, use the machine's host name, `<host>.local` or one of its addresses. To use another name (a DNS alias, say), set `AGENT_WORKSTREAM_ALLOWED_HOSTS=name:port` in the env file. |
+| "Local discovery unavailable" | `claude` was not found by the service, or it is too old for `claude agents --json`. Run `systemd-run --user --wait --pipe -p EnvironmentFile=$HOME/.config/agent-workstream/env ~/.local/bin/agent-workstream doctor`, then fix `AGENT_WORKSTREAM_CLAUDE` or `PATH` in the env file. |
+| "Agent SDK bridge not installed" | Install Node and rerun `./scripts/install.sh`, or set `AGENT_WORKSTREAM_NODE`. |
+| `the desktop keyring is locked` | Tokens were stored in the keyring, which is locked now. Log in to the desktop, or set `AGENT_WORKSTREAM_SECRETS=file` in the env file and run `agent-workstream setup` again. |
 | GitHub chip shows `no credentials configured` | The service cannot see your shell's `GH_TOKEN`. Paste a token in Settings, or run `gh auth login` so `gh auth token` works for the service. |
 | A session is "last seen running · stale" | There is no live evidence: it ended, or discovery or hooks stopped reporting. That is expected and deliberate. |
 | Workspace trust error when Claude starts a session | Claude Code asks for workspace trust once per directory. Run `claude` in that directory once and accept the prompt. |
 | Hooks show "no events received" | Install the hooks, then start a new Claude session (running sessions read settings at start). |
 | Sync errors | The banner and source chips show the redacted error and the last success time. Cached data stays visible. |
 
-Logs are in the journal (`journalctl --user -u agent-tracker`). They never contain tokens.
+Logs are in the journal (`journalctl --user -u agent-workstream`). They never contain tokens.
 
 ## Development
 
 ```bash
 go test ./...                                    # unit and acceptance tests (no network)
-go run ./cmd/agent-tracker serve --demo --db /tmp/dev.db
+go run ./cmd/agent-workstream serve --demo --db /tmp/dev.db
 (cd bridge && npm install)                       # for SDK control from a source checkout
 ```
 
@@ -606,7 +633,7 @@ Layout:
 
 | Path | Contents |
 |---|---|
-| `cmd/agent-tracker` | Entry point: `serve`, `bench`, `doctor`, `paths` |
+| `cmd/agent-workstream` | Entry point: `serve`, `bench`, `doctor`, `paths` |
 | `internal/core` | Data model, link resolution, next-action rules, queue ordering |
 | `internal/store` | SQLite persistence |
 | `internal/connectors` | Shortcut, GitHub and Notion: sync and explicit writes, plus demo fixtures |
@@ -616,3 +643,14 @@ Layout:
 | `internal/web` | HTTP API and embedded UI (`static/`: vanilla JS and CSS, about 80 KB) |
 | `bridge/` | Node Agent SDK bridge |
 | `docs/` | Capability spike notes and benchmark results |
+
+### Releasing
+
+Releases are made by [release-please](https://github.com/googleapis/release-please) from [Conventional Commits](https://www.conventionalcommits.org/):
+
+- Every commit on `master`, and every pull request title (pull requests are squash-merged), is `type: subject`, for example `feat: add a reconnect button for peers`. The types are `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert` and `style`. CI checks pull request titles.
+- release-please keeps a `chore: release X.Y.Z` pull request open with the changelog so far. Before 1.0, `feat` bumps the minor version and `fix` the patch.
+- Merging that pull request tags the release. The release workflow runs lint and tests, builds `agent-workstream_<tag>_<os>_<arch>.tar.gz` for linux and darwin on amd64 and arm64 (`make dist`), attests them and attaches them with `checksums.txt`.
+- A failed build can be re-run from the Actions tab (workflow **release**, with the tag).
+
+`make lint`, `make test` and `make dist VERSION=v0.0.0` run the same checks locally.

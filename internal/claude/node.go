@@ -19,10 +19,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/hookcfg"
+	"github.com/egmacke/agent-workstream/internal/hookcfg"
+	"github.com/egmacke/agent-workstream/internal/legacy"
 )
 
-// `agent-tracker node` is the helper a dashboard starts on a remote host
+// `agent-workstream node` is the helper a dashboard starts on a remote host
 // over SSH. It speaks newline-delimited JSON on stdin/stdout and offers a
 // fixed set of operations: no general command execution.
 //
@@ -75,7 +76,7 @@ type NodeHello struct {
 	Roots         []string `json:"roots,omitempty"`
 	HookListen    string   `json:"hook_listen,omitempty"`
 	HookError     string   `json:"hook_error,omitempty"`
-	// UpdatePending: a newer agent-tracker was installed on the host; this
+	// UpdatePending: a newer agent-workstream was installed on the host; this
 	// node restarts into it once no sessions run.
 	UpdatePending bool `json:"update_pending,omitempty"`
 	// Load: the host's capacity, for choosing where to run more agents.
@@ -223,7 +224,7 @@ func (n *node) hostedCount() int {
 }
 
 // RunNode serves one dashboard connection until in reaches EOF or ctx
-// ends, then stops its sessions (agent-tracker node --no-persist).
+// ends, then stops its sessions (agent-workstream node --no-persist).
 func RunNode(ctx context.Context, cfg NodeConfig, in io.Reader, out io.Writer) error {
 	n := newNode(cfg, false)
 	defer n.bridge.Stop()
@@ -303,7 +304,7 @@ func (n *node) attach(c *nodeClient, id string, h NodeHello, since uint64, insta
 	n.client, n.detached = c, time.Time{}
 }
 
-// NodeCheck reports this host's capabilities (agent-tracker node --check).
+// NodeCheck reports this host's capabilities (agent-workstream node --check).
 func NodeCheck(ctx context.Context, cfg NodeConfig) NodeHello {
 	n := &node{cfg: cfg, hosted: map[string]*Hosted{}}
 	n.bridge = &Bridge{Dir: cfg.BridgeDir, NodePath: cfg.NodePath}
@@ -384,7 +385,7 @@ func (n *node) handle(ctx context.Context, c *nodeClient, r nodeReq) {
 
 func (n *node) run(ctx context.Context, timeout time.Duration, env []string, args ...string) ([]byte, error) {
 	if n.cfg.ClaudePath == "" {
-		return nil, errors.New("claude CLI not found on this host (set AGENT_TRACKER_CLAUDE)")
+		return nil, errors.New("claude CLI not found on this host (set AGENT_WORKSTREAM_CLAUDE)")
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -462,7 +463,7 @@ func (n *node) checkDir(cwd string, roots []string) (GitInfo, error) {
 		return GitInfo{}, fmt.Errorf("%w: %s is outside the environment's approved roots", ErrNotAllowed, cwd)
 	}
 	if len(n.cfg.Roots) > 0 && !WithinRoots(cwd, n.cfg.Roots) {
-		return GitInfo{}, fmt.Errorf("%w: %s is outside the roots this host allows (agent-tracker node --roots)", ErrNotAllowed, cwd)
+		return GitInfo{}, fmt.Errorf("%w: %s is outside the roots this host allows (agent-workstream node --roots)", ErrNotAllowed, cwd)
 	}
 	return LookupGit(cwd), nil
 }
@@ -487,7 +488,7 @@ func (n *node) handleBridge(r nodeReq) {
 		draining := n.draining
 		n.mu.Unlock()
 		if draining {
-			failStart(errors.New("the host's agent-tracker is restarting to apply an update; start the session again in a few seconds"))
+			failStart(errors.New("the host's agent-workstream is restarting to apply an update; start the session again in a few seconds"))
 			return
 		}
 		cwd, _ := cmd["cwd"].(string)
@@ -613,7 +614,7 @@ func (n *node) listenHooks() (*http.Server, error) {
 			http.Error(w, "host not allowed", http.StatusMisdirectedRequest)
 			return
 		}
-		got := r.Header.Get("X-Agent-Tracker-Token")
+		got := legacy.Header(r.Header, "X-Agent-Workstream-Token")
 		if tok == "" || subtle.ConstantTimeCompare([]byte(got), []byte(tok)) != 1 {
 			http.Error(w, "bad token", http.StatusUnauthorized)
 			return

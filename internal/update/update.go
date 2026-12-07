@@ -1,4 +1,4 @@
-// Package update watches for newer agent-tracker releases while the service
+// Package update watches for newer agent-workstream releases while the service
 // runs.
 //
 // A check is one HEAD request to github.com, made shortly after start and then
@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/release"
+	"github.com/egmacke/agent-workstream/internal/release"
 )
 
 const (
@@ -20,10 +20,10 @@ const (
 	// FirstDelay keeps the check out of the way of start-up.
 	FirstDelay = time.Minute
 	// EnvDisable turns the periodic check off.
-	EnvDisable = "AGENT_TRACKER_NO_UPDATE_CHECK"
+	EnvDisable = "AGENT_WORKSTREAM_NO_UPDATE_CHECK"
 	// EnvBaseURL points the check and upgrades at another release server,
 	// for tests.
-	EnvBaseURL = "AGENT_TRACKER_UPDATE_BASE_URL"
+	EnvBaseURL = "AGENT_WORKSTREAM_UPDATE_BASE_URL"
 )
 
 // Status is what the dashboard shows about updates.

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/connectors"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/oauth"
-	"github.com/egmacke/agent-tracker/internal/vault"
+	"github.com/egmacke/agent-workstream/internal/connectors"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/oauth"
+	"github.com/egmacke/agent-workstream/internal/vault"
 )
 
 // oauthApp is an app with a sealed vault, a real (non-demo) workspace and
@@ -172,7 +172,7 @@ func TestNotionLogin(t *testing.T) {
 				w.WriteHeader(401)
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":"u1","name":"agent-tracker","type":"bot"}`))
+			_, _ = w.Write([]byte(`{"id":"u1","name":"agent-workstream","type":"bot"}`))
 		default:
 			w.WriteHeader(404)
 		}

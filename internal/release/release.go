@@ -1,4 +1,4 @@
-// Package release finds, verifies and unpacks published agent-tracker builds.
+// Package release finds, verifies and unpacks published agent-workstream builds.
 //
 // It speaks the same protocol as install.sh at the root of the repository:
 // the same archive names, the same checksums.txt and the same GitHub release
@@ -33,7 +33,7 @@ import (
 const Repo = "egmacke/agent-workstream"
 
 // BinaryName is the executable at the root of every release archive.
-const BinaryName = "agent-tracker"
+const BinaryName = "agent-workstream"
 
 // maxArchive caps what is read from the network, so a wrong or hostile URL
 // cannot fill the disk.
@@ -56,7 +56,7 @@ func PlatformOf(goos, goarch string) (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("agent-tracker publishes builds for linux and darwin on amd64 and arm64 only, not %s/%s; build from source with ./scripts/install.sh", goos, goarch)
+	return "", fmt.Errorf("agent-workstream publishes builds for linux and darwin on amd64 and arm64 only, not %s/%s; build from source with ./scripts/install.sh", goos, goarch)
 }
 
 // Platform is PlatformOf for the running build.
@@ -93,7 +93,7 @@ func (s Source) Latest(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "agent-tracker-update")
+	req.Header.Set("User-Agent", "agent-workstream-update")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("could not reach %s: %w", url, err)
@@ -136,7 +136,7 @@ func (s Source) get(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "agent-tracker-update")
+	req.Header.Set("User-Agent", "agent-workstream-update")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

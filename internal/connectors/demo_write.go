@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // Demo writes change nothing outside the process: they are kept in memory

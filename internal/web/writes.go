@@ -5,8 +5,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/connectors"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/connectors"
 )
 
 // GET /api/item/actions?id=  what the user may change on an item now.

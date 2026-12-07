@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// uiBus carries commands from the agent-tracker MCP server (the assistant,
+// uiBus carries commands from the agent-workstream MCP server (the assistant,
 // or any Claude Code session the user connected) to the open dashboard
 // tabs, and keeps what the browser last said it shows.
 type uiBus struct {
@@ -107,7 +107,7 @@ func (s *Server) uiStateGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiTokenOK reports whether a request carries the local API token, which
-// the agent-tracker MCP server sends instead of browser headers.
+// the agent-workstream MCP server sends instead of browser headers.
 func (s *Server) apiTokenOK(r *http.Request) bool {
 	h := r.Header.Get("Authorization")
 	tok, ok := strings.CutPrefix(h, "Bearer ")

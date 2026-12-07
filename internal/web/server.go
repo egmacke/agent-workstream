@@ -21,12 +21,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/connectors"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/peer"
-	"github.com/egmacke/agent-tracker/internal/update"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/connectors"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/legacy"
+	"github.com/egmacke/agent-workstream/internal/peer"
+	"github.com/egmacke/agent-workstream/internal/update"
 )
 
 //go:embed static
@@ -37,7 +38,7 @@ type Server struct {
 	Log       *slog.Logger
 	Addr      string // listen address actually bound
 	HookToken string
-	// APIToken lets the agent-tracker MCP server (a local process, not a
+	// APIToken lets the agent-workstream MCP server (a local process, not a
 	// browser) call the API; see apiTokenOK.
 	APIToken string
 	// SelfExe is this program, started as the assistant's MCP server.
@@ -47,7 +48,7 @@ type Server struct {
 	Updates *update.Checker
 	Paths   map[string]string
 	Started time.Time
-	// Peer is this instance's TLS identity for other agent-tracker instances.
+	// Peer is this instance's TLS identity for other agent-workstream instances.
 	Peer       *peer.Identity
 	PeerError  string          // why there is no identity
 	PeerListen string          // address of the peer listener, "" when off
@@ -83,7 +84,7 @@ func (s *Server) Handler() http.Handler {
 			s.allowed[h+":"+port] = true
 		}
 	}
-	if extra := os.Getenv("AGENT_TRACKER_ALLOWED_HOSTS"); extra != "" {
+	if extra := os.Getenv("AGENT_WORKSTREAM_ALLOWED_HOSTS"); extra != "" {
 		for _, h := range strings.Split(extra, ",") {
 			s.allowed[strings.TrimSpace(h)] = true
 		}
@@ -244,8 +245,8 @@ func (s *Server) write(h http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "cross-origin write refused", http.StatusForbidden)
 			return
 		}
-		if r.Header.Get("X-Agent-Tracker") != "1" {
-			http.Error(w, "missing X-Agent-Tracker header", http.StatusForbidden)
+		if legacy.Header(r.Header, "X-Agent-Workstream") != "1" {
+			http.Error(w, "missing X-Agent-Workstream header", http.StatusForbidden)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -585,7 +586,7 @@ func (s *Server) testEnvironment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"status": st})
 }
 
-// installEnvironment installs or updates agent-tracker on an SSH host.
+// installEnvironment installs or updates agent-workstream on an SSH host.
 func (s *Server) installEnvironment(w http.ResponseWriter, r *http.Request) {
 	var b struct{ ID string }
 	if err := decode(r, &b); err != nil {
@@ -949,7 +950,7 @@ func (s *Server) demoFail(w http.ResponseWriter, r *http.Request) {
 // ---- hooks ----
 
 func (s *Server) hook(w http.ResponseWriter, r *http.Request) {
-	tok := r.Header.Get("X-Agent-Tracker-Token")
+	tok := legacy.Header(r.Header, "X-Agent-Workstream-Token")
 	if s.HookToken == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(s.HookToken)) != 1 {
 		http.Error(w, "bad token", http.StatusUnauthorized)
 		return
@@ -959,7 +960,7 @@ func (s *Server) hook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad body", 400)
 		return
 	}
-	host := r.Header.Get("X-Agent-Tracker-Host")
+	host := legacy.Header(r.Header, "X-Agent-Workstream-Host")
 	if !validHost(host) {
 		host = ""
 	}

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // WorkEnv is a git worktree that was created while a session ran, after

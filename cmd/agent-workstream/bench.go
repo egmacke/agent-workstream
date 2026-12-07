@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // bench runs the reproducible benchmark: fixture of 1,000 tickets,
@@ -29,7 +29,7 @@ func bench(args []string) int {
 	out := fs.String("out", "", "write the markdown report to this file too")
 	_ = fs.Parse(args)
 
-	dir, err := os.MkdirTemp("", "agent-tracker-bench-")
+	dir, err := os.MkdirTemp("", "agent-workstream-bench-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -143,8 +143,8 @@ func bench(args []string) int {
 	host, _ := os.Hostname()
 	cpuModel := cpuName()
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "# agent-tracker benchmark\n\n")
-	fmt.Fprintf(&sb, "- Date: %s\n- Machine: %s, %s, %d CPUs, %s/%s, Go %s\n- Command: `agent-tracker bench --idle %s --switches %d`\n",
+	fmt.Fprintf(&sb, "# agent-workstream benchmark\n\n")
+	fmt.Fprintf(&sb, "- Date: %s\n- Machine: %s, %s, %d CPUs, %s/%s, Go %s\n- Command: `agent-workstream bench --idle %s --switches %d`\n",
 		time.Now().Format(time.RFC3339), host, cpuModel, runtime.NumCPU(), runtime.GOOS, runtime.GOARCH, runtime.Version(), *idle, *switches)
 	fmt.Fprintf(&sb, "- Fixture (synap-demo): %d stories, %d epics + %d Notion projects, %d PRs; 25 fixture session records (+%d discovered live on this host, also polled)\n",
 		counts[core.KindStory], counts[core.KindEpic], counts[core.KindProject], counts[core.KindPR], len(sessions)-25)

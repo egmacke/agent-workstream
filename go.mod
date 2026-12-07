@@ -1,4 +1,4 @@
-module github.com/egmacke/agent-tracker
+module github.com/egmacke/agent-workstream
 
 go 1.27.1
 

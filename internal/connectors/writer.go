@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // Writes are explicit, user-initiated changes from the browser. Each one
@@ -88,7 +88,7 @@ func (h *HTTP) Send(ctx context.Context, mk func() (*http.Request, error), out a
 		if req.Header.Get("Accept") == "" {
 			req.Header.Set("Accept", "application/json")
 		}
-		req.Header.Set("User-Agent", "agent-tracker/1 (local dashboard)")
+		req.Header.Set("User-Agent", "agent-workstream/1 (local dashboard)")
 		resp, err := h.Client.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("request not confirmed (it may or may not have been applied; refresh to check): %w", err)

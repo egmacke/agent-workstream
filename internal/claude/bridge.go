@@ -46,7 +46,7 @@ type HistoryEntry struct {
 	Cwd          string `json:"cwd"`
 	GitBranch    string `json:"gitBranch"`
 	CustomTitle  string `json:"customTitle"`
-	// Git is filled in by `agent-tracker node` for sessions on a remote host.
+	// Git is filled in by `agent-workstream node` for sessions on a remote host.
 	Git *GitInfo `json:"git,omitempty"`
 }
 
@@ -72,7 +72,7 @@ var ErrBridgeUnavailable = errors.New("Claude Agent SDK bridge not installed")
 // Available reports whether the bridge can be started, and why not.
 func (b *Bridge) Available() (bool, string) {
 	if b.NodePath == "" {
-		return false, "node not found (set AGENT_TRACKER_NODE)"
+		return false, "node not found (set AGENT_WORKSTREAM_NODE)"
 	}
 	if _, err := os.Stat(filepath.Join(b.Dir, "node_modules", "@anthropic-ai", "claude-agent-sdk")); err != nil {
 		return false, "Agent SDK not installed in " + b.Dir + " (run install.sh)"

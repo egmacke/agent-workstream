@@ -4,7 +4,7 @@ import "testing"
 
 func TestFocusRoutes(t *testing.T) {
 	h := testServer(t)
-	ok := map[string]string{"X-Agent-Tracker": "1"}
+	ok := map[string]string{"X-Agent-Workstream": "1"}
 	origin := "http://127.0.0.1:7788"
 	cases := []struct {
 		name, method, path, origin, body string

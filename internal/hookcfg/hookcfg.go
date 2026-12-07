@@ -1,6 +1,6 @@
-// Package hookcfg reads and edits the http hook entries agent-tracker adds
+// Package hookcfg reads and edits the http hook entries agent-workstream adds
 // to a Claude settings.json. It is shared by the dashboard (local hooks)
-// and by `agent-tracker node` (hooks on a remote host that relay events
+// and by `agent-workstream node` (hooks on a remote host that relay events
 // over the node's SSH connection).
 package hookcfg
 
@@ -19,7 +19,7 @@ import (
 var Events = []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "PermissionDenied", "PostToolUse",
 	"Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "SessionEnd"}
 
-// Marker identifies handlers that belong to agent-tracker.
+// Marker identifies handlers that belong to agent-workstream.
 const Marker = "/hooks/claude"
 
 // Handler returns the http hook handler for one event. It never blocks
@@ -30,8 +30,8 @@ func Handler(url, token, host string) map[string]any {
 		"url":     url,
 		"timeout": 3,
 		"headers": map[string]string{
-			"X-Agent-Tracker-Token":    token,
-			"X-Agent-Tracker-Host":     host,
+			"X-Agent-Workstream-Token": token,
+			"X-Agent-Workstream-Host":  host,
 			"X-Remote-Control-Session": "$CLAUDE_CODE_BRIDGE_SESSION_ID",
 		},
 		"allowedEnvVars": []string{"CLAUDE_CODE_BRIDGE_SESSION_ID"},
@@ -60,7 +60,7 @@ func SettingsPath(home, profile string) string {
 	return filepath.Join(dir, "settings.json")
 }
 
-// Status reports how many agent-tracker handlers the file holds.
+// Status reports how many agent-workstream handlers the file holds.
 func Status(path string) (installed bool, handlers int) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -87,7 +87,7 @@ func read(p string) (map[string]any, []byte, error) {
 	return m, b, nil
 }
 
-// removeOurs drops handlers that point at agent-tracker from a hooks map.
+// removeOurs drops handlers that point at agent-workstream from a hooks map.
 func removeOurs(hooks map[string]any) {
 	for ev, v := range hooks {
 		groups, _ := v.([]any)
@@ -118,7 +118,7 @@ func removeOurs(hooks map[string]any) {
 
 func write(p string, m map[string]any, orig []byte) error {
 	if orig != nil {
-		bak := p + ".agent-tracker-backup-" + time.Now().Format("20060102-150405")
+		bak := p + ".agent-workstream-backup-" + time.Now().Format("20060102-150405")
 		if err := os.WriteFile(bak, orig, 0o600); err != nil {
 			return err
 		}
@@ -134,7 +134,7 @@ func write(p string, m map[string]any, orig []byte) error {
 	return os.Rename(tmp, p)
 }
 
-// Install replaces any agent-tracker handlers in the file with handler,
+// Install replaces any agent-workstream handlers in the file with handler,
 // writing a timestamped backup of the previous file first.
 func Install(path string, handler map[string]any) error {
 	m, orig, err := read(path)
@@ -154,7 +154,7 @@ func Install(path string, handler map[string]any) error {
 	return write(path, m, orig)
 }
 
-// Uninstall removes agent-tracker handlers and keeps everything else.
+// Uninstall removes agent-workstream handlers and keeps everything else.
 func Uninstall(path string) error {
 	m, orig, err := read(path)
 	if err != nil {

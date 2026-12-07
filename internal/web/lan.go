@@ -29,7 +29,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
 // Network access: the same UI on a non-loopback address, only over HTTPS
@@ -51,7 +51,7 @@ const lanKey ctxKey = 1
 func isLAN(r *http.Request) bool { return r.Context().Value(lanKey) != nil }
 
 const (
-	cookieName      = "__Host-agent_tracker"
+	cookieName      = "__Host-agent_workstream"
 	sessionLifetime = 30 * 24 * time.Hour
 	pbkdf2Iter      = 600_000
 	minPassword     = 12
@@ -295,7 +295,7 @@ func (s *Server) LANHandler() http.Handler {
 	mux := s.routes()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.lanHostOK(r.Host) {
-			http.Error(w, "host not allowed (add it to AGENT_TRACKER_ALLOWED_HOSTS)", http.StatusMisdirectedRequest)
+			http.Error(w, "host not allowed (add it to AGENT_WORKSTREAM_ALLOWED_HOSTS)", http.StatusMisdirectedRequest)
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), lanKey, true))
@@ -329,9 +329,9 @@ func (s *Server) LANHandler() http.Handler {
 
 var loginPage = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agent-tracker: sign in</title><link rel="stylesheet" href="/static/app.css"></head>
-<body class="login"><main class="login-box"><h1>agent-tracker</h1>
-{{if .NoPassword}}<p>Network access is not set up yet. On the machine running agent-tracker, run <code>agent-tracker web-password</code> or set a password in Settings at <code>http://127.0.0.1</code>.</p>
+<title>agent-workstream: sign in</title><link rel="stylesheet" href="/static/app.css"></head>
+<body class="login"><main class="login-box"><h1>agent-workstream</h1>
+{{if .NoPassword}}<p>Network access is not set up yet. On the machine running agent-workstream, run <code>agent-workstream web-password</code> or set a password in Settings at <code>http://127.0.0.1</code>.</p>
 {{else}}<form method="post" action="/login">
 <label for="pw">Password</label> <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required>
 <button class="btn primary" type="submit">Sign in</button></form>{{end}}
@@ -461,7 +461,7 @@ func (s *Server) lanInfo(r *http.Request) map[string]any {
 }
 
 // LANTLS returns the server TLS config for the network listener: the
-// user's certificate (AGENT_TRACKER_TLS_CERT/_KEY) or a self-signed one
+// user's certificate (AGENT_WORKSTREAM_TLS_CERT/_KEY) or a self-signed one
 // kept in dir, renewed when it nears expiry or the host name changed.
 func LANTLS(dir, certFile, keyFile string) (*tls.Config, *LANConfig, error) {
 	info := &LANConfig{}
@@ -500,7 +500,7 @@ func selfSigned(dir string) (tls.Certificate, error) {
 	}
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	tmpl := &x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{CommonName: names[len(names)-1], Organization: []string{"agent-tracker (self-signed)"}},
+		SerialNumber: serial, Subject: pkix.Name{CommonName: names[len(names)-1], Organization: []string{"agent-workstream (self-signed)"}},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(825 * 24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames: names,

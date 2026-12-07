@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/egmacke/agent-tracker/internal/mcpserver"
+	"github.com/egmacke/agent-workstream/internal/mcpserver"
 )
 
 // apiFile holds the dashboard's local address and API token for the MCP
@@ -35,13 +35,13 @@ func writeAPIFile(url, token string) error {
 	return os.Rename(tmp, p)
 }
 
-// mcpCmd runs agent-tracker's MCP server on stdio. Add it to Claude Code with
+// mcpCmd runs agent-workstream's MCP server on stdio. Add it to Claude Code with
 //
-//	claude mcp add --scope user agent-tracker -- agent-tracker mcp
+//	claude mcp add --scope user agent-workstream -- agent-workstream mcp
 func mcpCmd(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
-	url := fs.String("url", os.Getenv("AGENT_TRACKER_URL"), "dashboard URL (default: the running dashboard's, from "+apiFile()+")")
-	token := fs.String("token", os.Getenv("AGENT_TRACKER_TOKEN"), "local API token (default: from "+apiFile()+")")
+	url := fs.String("url", os.Getenv("AGENT_WORKSTREAM_URL"), "dashboard URL (default: the running dashboard's, from "+apiFile()+")")
+	token := fs.String("token", os.Getenv("AGENT_WORKSTREAM_TOKEN"), "local API token (default: from "+apiFile()+")")
 	_ = fs.Parse(args)
 	if *url == "" || *token == "" {
 		var info apiInfo
@@ -50,7 +50,7 @@ func mcpCmd(args []string) int {
 			err = json.Unmarshal(b, &info)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "agent-tracker mcp: cannot find the dashboard; start `agent-tracker serve` first:", err)
+			fmt.Fprintln(os.Stderr, "agent-workstream mcp: cannot find the dashboard; start `agent-workstream serve` first:", err)
 			return 1
 		}
 		if *url == "" {
@@ -64,7 +64,7 @@ func mcpCmd(args []string) int {
 	defer stop()
 	s := &mcpserver.Server{URL: *url, Token: *token, Version: version}
 	if err := s.Serve(ctx, os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "agent-tracker mcp:", err)
+		fmt.Fprintln(os.Stderr, "agent-workstream mcp:", err)
 		return 1
 	}
 	return 0

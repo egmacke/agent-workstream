@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egmacke/agent-tracker/internal/app"
-	"github.com/egmacke/agent-tracker/internal/claude"
-	"github.com/egmacke/agent-tracker/internal/core"
-	"github.com/egmacke/agent-tracker/internal/store"
+	"github.com/egmacke/agent-workstream/internal/app"
+	"github.com/egmacke/agent-workstream/internal/claude"
+	"github.com/egmacke/agent-workstream/internal/core"
+	"github.com/egmacke/agent-workstream/internal/store"
 )
 
 func uiServer(t *testing.T) (*Server, string) {
@@ -36,7 +36,7 @@ func TestAPITokenAllowsWritesWithoutBrowserHeaders(t *testing.T) {
 	if c := do(h, "POST", "127.0.0.1:7788", "/api/select", "", map[string]string{"Authorization": "Bearer api-tok"}, `{}`); c != 200 {
 		t.Errorf("token write = %d", c)
 	}
-	if c := do(h, "POST", "127.0.0.1:7788", "/api/select", "", map[string]string{"Authorization": "Bearer nope", "X-Agent-Tracker": "1"}, `{}`); c != 403 {
+	if c := do(h, "POST", "127.0.0.1:7788", "/api/select", "", map[string]string{"Authorization": "Bearer nope", "X-Agent-Workstream": "1"}, `{}`); c != 403 {
 		t.Errorf("wrong token write = %d", c)
 	}
 	if c := do(h, "POST", "127.0.0.1:7788", "/api/select", "", map[string]string{"Authorization": "Bearer api-tok"}, `{}`); c != 200 {

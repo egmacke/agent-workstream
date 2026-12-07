@@ -62,7 +62,7 @@ jobs:
 
       # Records who built these archives, from which commit and which workflow,
       # signed with GitHub's keyless OIDC identity. Verify with:
-      #   gh attestation verify agent-tracker_<tag>_<os>_<arch>.tar.gz --repo egmacke/agent-workstream
+      #   gh attestation verify agent-workstream_<tag>_<os>_<arch>.tar.gz --repo egmacke/agent-workstream
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:

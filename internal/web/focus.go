@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/app"
+	"github.com/egmacke/agent-workstream/internal/app"
 )
 
 // GET /api/focus?ws=<id>&unassigned=1

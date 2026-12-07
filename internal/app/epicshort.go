@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
 // storyPrefix matches the tag teams put in front of an epic's story titles:

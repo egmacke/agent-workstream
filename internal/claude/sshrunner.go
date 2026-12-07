@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-workstream/internal/core"
 )
 
-// Remote hosts over SSH. The dashboard runs `agent-tracker node` on the
+// Remote hosts over SSH. The dashboard runs `agent-workstream node` on the
 // host through the system ssh client, so authentication, host-key checking
 // and encryption are SSH's, and ~/.ssh/config (aliases, ProxyJump, keys)
 // applies. The node only offers fixed operations; it is not a shell.
@@ -33,7 +33,7 @@ var (
 	reSSHJump  = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9_][A-Za-z0-9._%-]{0,252}(:[0-9]{1,5})?$`)
 	reSSHCmd   = regexp.MustCompile(`^(~/|/)?[A-Za-z0-9._/-]{1,200}$`)
 	errClosed  = errors.New("remote environment removed")
-	defaultCmd = "~/.local/bin/agent-tracker"
+	defaultCmd = "~/.local/bin/agent-workstream"
 )
 
 // ValidateSSH checks an SSH target supplied from the browser. Values become
@@ -70,7 +70,7 @@ func ValidateSSH(t *core.SSHTarget) error {
 		return errors.New("host key policy must be strict or accept-new")
 	}
 	if t.Command != "" && (!reSSHCmd.MatchString(t.Command) || strings.Contains(t.Command, "..")) {
-		return errors.New("remote command: path to agent-tracker on the host")
+		return errors.New("remote command: path to agent-workstream on the host")
 	}
 	if t.HookPort != 0 && (t.HookPort < 1024 || t.HookPort > 65535) {
 		return errors.New("hook port must be 1024-65535 (or 0 to disable the relay)")
@@ -154,11 +154,11 @@ type RemoteStatus struct {
 	Persistent   bool       `json:"persistent,omitempty"`
 	Reconnecting bool       `json:"reconnecting,omitempty"`
 	DownSince    *time.Time `json:"down_since,omitempty"`
-	// Install is the latest install or update of agent-tracker on the host.
+	// Install is the latest install or update of agent-workstream on the host.
 	Install *InstallStatus `json:"install,omitempty"`
 	// Load is the host's capacity, refreshed with each poll.
 	Load *HostLoad `json:"load,omitempty"`
-	// AutoInstall: the dashboard installs and updates agent-tracker itself.
+	// AutoInstall: the dashboard installs and updates agent-workstream itself.
 	AutoInstall bool `json:"auto_install,omitempty"`
 }
 
@@ -335,7 +335,7 @@ func (r *sshRunner) ensure(ctx context.Context, force bool) error {
 
 func (r *sshRunner) connect() error {
 	if r.sshPath == "" {
-		return errors.New("ssh client not found (set AGENT_TRACKER_SSH)")
+		return errors.New("ssh client not found (set AGENT_WORKSTREAM_SSH)")
 	}
 	cmd := exec.Command(r.sshPath, SSHArgs(r.target, NodeCommand(r.target, r.client())...)...)
 	cmd.SysProcAttr = childAttr()
