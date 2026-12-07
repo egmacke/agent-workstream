@@ -144,6 +144,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/sync", s.sync)
 	post("/api/focus/priority", s.focusPriority)
 	post("/api/focus/limits", s.focusLimits)
+	post("/api/focus/suspend", s.focusSuspend)
 	post("/api/checkouts", s.saveCheckouts)
 	post("/api/checkouts/discover", s.discoverCheckouts)
 	post("/api/workenvs", s.decideWorkEnv)

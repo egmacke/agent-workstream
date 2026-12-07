@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/egmacke/agent-tracker/internal/app"
 )
@@ -55,4 +56,40 @@ func (s *Server) focusLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// suspendChoices are the periods the browser offers; anything else is refused.
+var suspendChoices = map[string]time.Duration{"5m": 5 * time.Minute, "15m": 15 * time.Minute, "1h": time.Hour, "4h": 4 * time.Hour, "1d": 24 * time.Hour, "1w": 7 * 24 * time.Hour}
+
+// POST /api/focus/suspend {"ids": [...], "for": "15m"} puts stories or steps
+// aside; "for": "none" brings them back.
+func (s *Server) focusSuspend(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		IDs []string `json:"ids"`
+		For string   `json:"for"`
+	}
+	if err := decode(r, &b); err != nil || len(b.IDs) == 0 || len(b.IDs) > 100 {
+		fail(w, errors.New("bad suspend request"))
+		return
+	}
+	for _, id := range b.IDs {
+		if id == "" || len(id) > 300 {
+			fail(w, errors.New("bad id"))
+			return
+		}
+	}
+	var until time.Time
+	if b.For != "none" {
+		d, ok := suspendChoices[b.For]
+		if !ok {
+			fail(w, errors.New("unknown period "+b.For))
+			return
+		}
+		until = time.Now().Add(d)
+	}
+	if err := s.App.SuspendFocus(b.IDs, until); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"until": until})
 }

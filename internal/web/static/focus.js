@@ -42,6 +42,13 @@ export function initFocus(ctx) {
   X.unassigned = localStorage.getItem('focus.unassigned') === '1';
   const el = $('#focus-view');
   el.addEventListener('click', onClick);
+  el.addEventListener('toggle', (e) => { if (e.target.classList?.contains('fx-susp')) X.suspOpen = e.target.open; }, true);
+  // The Skip menu closes on a click elsewhere or Escape.
+  document.addEventListener('click', (e) => { $$('.fx-skip[open]').forEach((m) => { if (!m.contains(e.target)) m.open = false; }); });
+  document.addEventListener('keydown', (e) => {
+    const m = $('.fx-skip[open]');
+    if (e.key === 'Escape' && m) { e.stopPropagation(); m.open = false; $('summary', m).focus(); }
+  }, true);
   el.addEventListener('dragstart', onDragStart);
   el.addEventListener('dragover', onDragOver);
   el.addEventListener('dragleave', (e) => e.target.closest?.('[data-epic-row]')?.classList.remove('drop'));
@@ -78,6 +85,9 @@ export async function refreshFocus() {
   }
   if (seq !== X.seq) return; // a newer request (e.g. another workspace) is on its way
   X.data = d; X.ws = ws;
+  clearTimeout(X.backTimer);
+  const next = Math.min(...(d.suspended || []).map((x) => +new Date(x.until)));
+  if (Number.isFinite(next)) X.backTimer = setTimeout(refreshFocus, Math.min(Math.max(next - Date.now() + 1000, 1000), 2 ** 31 - 1));
   if (X.epic && !X.data.epics.some((e) => e.id === X.epic)) X.epic = '';
   render();
 }
@@ -222,6 +232,7 @@ function render() {
       <p class="fx-sub faint">${X.filter ? 'Filtered. Choose All to see everything again.' : ep ? 'Same order as the full list, limited to this epic. Capacity counts all your work.' : 'Finish what is in flight, then clear blockers, then start new work. Mark a step done and the next one moves up.'}</p>
       ${rows.length ? `<ol class="fx-steps">${rows.join('')}</ol>` : X.filter === 'moving' ? '' : `<p class="empty">Nothing here needs you.${X.epic || X.filter ? ' <button type="button" class="linkish" data-ffilter="">Show all</button>' : ''}</p>`}
       ${!X.filter || X.filter === 'moving' ? movingList(d) : ''}
+      ${suspendedList(d)}
     </section></div>`;
   // Bar widths through CSSOM (CSP forbids style attributes).
   $$('[data-w]', el).forEach((b) => { b.style.flexGrow = b.dataset.w; });
@@ -290,6 +301,49 @@ function actLabel(st) {
   return [label, ''];
 }
 
+const SUSPEND = [['5m', '5 minutes'], ['15m', '15 minutes'], ['1h', '1 hour'], ['4h', '4 hours'], ['1d', '1 day'], ['1w', '1 week']];
+
+// skipMenu: move the step to the end of the list, or suspend it for a
+// while (out of the list and of work in progress until then).
+function skipMenu(st) {
+  return `<details class="fx-skip"><summary class="btn" title="Move to the end, or put aside for a while">Skip for now ▾</summary>
+    <div class="fx-skip-pop" role="menu">
+      <button type="button" role="menuitem" data-fskip="${esc(st.key)}">Move to the end of the list</button>
+      <div class="fx-skip-h">Suspend for <span class="faint">(leaves your work in progress)</span></div>
+      ${SUSPEND.map(([k, l]) => `<button type="button" role="menuitem" data-fsuspend="${k}" data-key="${esc(st.key)}">${l}</button>`).join('')}
+    </div></details>`;
+}
+
+const until = (ts) => {
+  const s = Math.max(0, (new Date(ts) - Date.now()) / 1000);
+  return s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+};
+
+// One suspension covers all of a step's stories; they share an end time,
+// which keys the step's title kept in this browser.
+const suspKey = (ts) => String(Math.floor(+new Date(ts) / 1000));
+
+// suspendedList: what you put aside, one row per suspension, with when it comes back.
+function suspendedList(d) {
+  const list = d.suspended || [];
+  if (!list.length) return '';
+  const labels = store('focus.suspLabels', {});
+  const groups = new Map();
+  for (const x of list) {
+    const k = suspKey(x.until);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(x);
+  }
+  const rows = [...groups.entries()].map(([k, xs]) => {
+    const title = labels[k] || (xs.length === 1 ? xs[0].title : `${xs.length} stories`);
+    const refs = xs.filter((x) => x.ref).map((x) => `<button type="button" class="chip mono" data-fitem="${esc(x.id)}" title="${esc(x.title)}">${esc(x.ref)}</button>`).join(' ');
+    return `<li><span class="fx-susp-t"><span class="fx-susp-n">${esc(title)}</span>${refs ? `<span class="fx-susp-r">${refs}</span>` : ''}</span>
+      <span class="faint" title="${esc(new Date(xs[0].until).toLocaleString())}">back in ${esc(until(xs[0].until))}</span>
+      <button type="button" class="btn tiny" data-fresume="${esc(JSON.stringify(xs.map((x) => x.id)))}">Resume now</button></li>`;
+  });
+  return `<details class="fx-susp"${X.suspOpen ? ' open' : ''}><summary>Suspended <span class="fx-n">${groups.size}</span></summary><ul>${rows.join('')}</ul></details>`;
+}
+
 function stepRow(st, n, now, below, last) {
   const k = KIND[st.kind] || KIND.need;
   const [label, tip] = actLabel(st);
@@ -316,7 +370,7 @@ function stepRow(st, n, now, below, last) {
         ${taken ? `<button type="button" class="btn primary" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : `<button type="button" class="btn primary" data-fact="${esc(st.key)}" title="${esc(tip)}">${esc(label)}</button>`}
         ${kind === 'agent' && hasURL ? `<a class="btn" href="${esc(st.url)}" target="_blank" rel="noopener" title="Opens ${esc(st.url)} in a new tab">Open ${esc(linkLabel(st.url))} ↗</a>` : ''}
         <button type="button" class="btn" data-fdone="${esc(st.key)}">Mark done</button>
-        <button type="button" class="btn" data-fskip="${esc(st.key)}">Skip for now</button>
+        ${skipMenu(st)}
       </div></div></li>`;
   }
   return `<li class="fx-step${below ? ' below' : ''}${taken ? ' taken' : ''}">${rail}<div class="fx-row">
@@ -330,7 +384,7 @@ function stepRow(st, n, now, below, last) {
 async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
-  const b = t.closest('[data-epic],[data-fnav],[data-ffold],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
+  const b = t.closest('[data-epic],[data-fnav],[data-ffold],[data-fsuspend],[data-fresume],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
   if (!b) {
     // Wide screens: a click on the epics sidebar's empty space (not an epic,
     // control or text you are selecting) collapses or expands it.
@@ -364,6 +418,26 @@ async function onClick(e) {
     render();
     $('#focus-view [data-fact]')?.focus();
     C.toast(ds.fdone ? 'Marked done. It comes back if anything changes.' : 'Moved to the end');
+    return;
+  }
+  if (ds.fsuspend || ds.fresume) {
+    const st = ds.fsuspend && step(ds.key);
+    // Stories are suspended one by one (so the step's work leaves WIP);
+    // a step with none is suspended by its key.
+    const ids = ds.fresume ? JSON.parse(ds.fresume) : (st?.items?.length ? st.items.map((r) => r.id) : [ds.key]);
+    try {
+      const res = await C.api('/api/focus/suspend', { ids, for: ds.fsuspend || 'none' });
+      if (st) {
+        const labels = store('focus.suspLabels', {}), now = Date.now() / 1000;
+        for (const k of Object.keys(labels)) if (+k < now) delete labels[k];
+        labels[suspKey(res.until)] = st.title;
+        localStorage.setItem('focus.suspLabels', JSON.stringify(labels));
+      }
+      C.toast(ds.fresume ? 'Back in your focus' : `Suspended for ${SUSPEND.find((x) => x[0] === ds.fsuspend)[1]}`);
+      if (ds.fsuspend && localStorage.getItem('focus.now') === ds.key) localStorage.removeItem('focus.now');
+      await refreshFocus();
+      $('#focus-view [data-fact]')?.focus();
+    } catch (er) { C.toast(er.message, true); }
     return;
   }
   if (ds.ffocus) {

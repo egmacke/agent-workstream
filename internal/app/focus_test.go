@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/egmacke/agent-tracker/internal/claude"
 	"github.com/egmacke/agent-tracker/internal/core"
@@ -144,5 +145,60 @@ func TestFocusStackCountsOnce(t *testing.T) {
 	units, stacks := fc.inFlightUnits(stories)
 	if units != 2 || stacks != 1 {
 		t.Fatalf("units=%d stacks=%d, want 2 and 1", units, stacks)
+	}
+}
+
+func TestFocusSuspend(t *testing.T) {
+	a := demoApp(t)
+	f, err := a.BuildFocus("synap-demo", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Suspend the stories of the first step that has any.
+	var st FocusStep
+	for _, s := range f.Steps {
+		if len(s.Items) > 0 {
+			st = s
+			break
+		}
+	}
+	if st.Key == "" {
+		t.Fatal("no step with items")
+	}
+	var ids []string
+	for _, r := range st.Items {
+		ids = append(ids, r.ID)
+	}
+	before := f.Summary.InFlightStory
+	if err := a.SuspendFocus(ids, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := a.BuildFocus("synap-demo", false)
+	for _, s := range g.Steps {
+		if s.Key == st.Key {
+			t.Fatalf("suspended step %q still listed", s.Title)
+		}
+	}
+	if len(g.Suspended) == 0 || g.Suspended[0].Until.Before(time.Now()) {
+		t.Fatalf("suspended = %+v", g.Suspended)
+	}
+	if g.Summary.InFlightStory > before || g.Summary.InFlight > f.Summary.InFlight {
+		t.Fatalf("WIP grew: %+v, was %+v", g.Summary, f.Summary)
+	}
+	// Bring them back.
+	if err := a.SuspendFocus(ids, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := a.BuildFocus("synap-demo", false)
+	if len(h.Suspended) != 0 || len(h.Steps) != len(f.Steps) || h.Summary != f.Summary {
+		t.Fatalf("not restored: %d suspended, %d vs %d steps, %+v vs %+v", len(h.Suspended), len(h.Steps), len(f.Steps), h.Summary, f.Summary)
+	}
+	// A step without stories is suspended by its key.
+	if err := a.SuspendFocus([]string{f.Steps[0].Key}, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := a.BuildFocus("synap-demo", false)
+	if len(k.Steps) != len(f.Steps)-1 || k.Suspended[0].ID != f.Steps[0].Key {
+		t.Fatalf("key suspend: %d steps, %+v", len(k.Steps), k.Suspended)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egmacke/agent-tracker/internal/core"
+	"github.com/egmacke/agent-tracker/internal/store"
 )
 
 // The focus view answers four questions in one ordered list:
@@ -116,6 +117,17 @@ type Focus struct {
 	// Moving: my started stories that need nothing from me right now (in
 	// review, CI running, being built). Not steps; shown under All.
 	Moving []FocusMoving `json:"moving"`
+	// Suspended: work you put aside until a time. It is out of the steps
+	// and does not count toward work in progress until then.
+	Suspended []FocusSuspended `json:"suspended"`
+}
+
+// FocusSuspended is a story (or a step without stories) put aside.
+type FocusSuspended struct {
+	ID    string    `json:"id"`
+	Ref   string    `json:"ref,omitempty"`
+	Title string    `json:"title"`
+	Until time.Time `json:"until"`
 }
 
 type FocusMoving struct {
@@ -153,13 +165,14 @@ func (a *App) SetFocusLimits(wip, agents int) error {
 }
 
 type focusCtx struct {
-	d       *dataset
-	mine    map[string]bool // my open stories
-	epicOf  map[string]string
-	bucket  map[string]string // story -> need|blocked|moving|todo
-	prs     map[string][]core.Item
-	prStory map[string]string
-	used    map[string]bool // stories already placed in a step
+	d         *dataset
+	mine      map[string]bool // my open stories
+	epicOf    map[string]string
+	bucket    map[string]string // story -> need|blocked|moving|todo
+	prs       map[string][]core.Item
+	prStory   map[string]string
+	used      map[string]bool // stories already placed in a step
+	suspended map[string]bool // my stories put aside for now
 }
 
 func (fc *focusCtx) story(id string) core.Item { return fc.d.items[id] }
@@ -271,7 +284,9 @@ func (fc *focusCtx) inFlightUnits(stories []core.Item) (units, stacks int) {
 	union := func(a, b string) { parent[find(a)] = find(b) }
 	var started []string
 	for _, it := range stories {
-		if !fc.mine[it.ID] || it.StateType != core.StateStarted {
+		// Suspended stories stay in the graph so they still join their
+		// stack, but a unit counts only if some of it is not suspended.
+		if !fc.mine[it.ID] && !fc.suspended[it.ID] || it.StateType != core.StateStarted {
 			continue
 		}
 		started = append(started, it.ID)
@@ -286,8 +301,17 @@ func (fc *focusCtx) inFlightUnits(stories []core.Item) (units, stacks int) {
 		}
 	}
 	size := map[string]int{}
+	live := map[string]bool{}
 	for _, id := range started {
 		size[find(id)]++
+		if !fc.suspended[id] {
+			live[find(id)] = true
+		}
+	}
+	for r := range size {
+		if !live[r] {
+			delete(size, r)
+		}
 	}
 	for _, n := range size {
 		if n > 1 {
@@ -319,8 +343,9 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 	}
 	f := &Focus{Version: a.Store.Version(), GeneratedAt: d.now, Workspace: wsID, Unassigned: unassigned}
 	fc := &focusCtx{d: d, mine: map[string]bool{}, epicOf: map[string]string{}, bucket: map[string]string{}, prs: map[string][]core.Item{},
-		prStory: map[string]string{}, used: map[string]bool{}}
+		prStory: map[string]string{}, used: map[string]bool{}, suspended: map[string]bool{}}
 
+	susp, _ := a.Store.Queue(FocusSuspendQueue)
 	// My open stories, deduplicated across workspaces.
 	seen := map[string]bool{}
 	var stories []core.Item
@@ -334,7 +359,15 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		}
 		seen[k] = true
 		if d.me[it.Workspace].Attribute("shortcut", it.Owners).Who == "me" {
-			fc.mine[it.ID] = true
+			// A suspended story is left out of my work, and of work in
+			// progress, until its time is up.
+			if until, ok := suspendedUntil(susp, it.ID, d.now); ok {
+				fc.suspended[it.ID] = true
+				r := fc.ref(it.ID)
+				f.Suspended = append(f.Suspended, FocusSuspended{ID: it.ID, Ref: r.Ref, Title: r.Title, Until: until})
+			} else {
+				fc.mine[it.ID] = true
+			}
 		}
 		stories = append(stories, it)
 	}
@@ -1014,10 +1047,28 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			}
 		}
 	}
-	f.Steps = steps
-	if f.Steps == nil {
-		f.Steps = []FocusStep{}
+	f.Steps = []FocusStep{}
+	for _, st := range steps {
+		// A step is suspended by its key, or when all its items are.
+		until, ok := suspendedUntil(susp, st.Key, d.now)
+		all := len(st.Items) > 0
+		for _, r := range st.Items {
+			if _, s := suspendedUntil(susp, r.ID, d.now); !s {
+				all = false
+			}
+		}
+		switch {
+		case ok:
+			f.Suspended = append(f.Suspended, FocusSuspended{ID: st.Key, Title: st.Title, Until: until})
+		case all:
+		default:
+			f.Steps = append(f.Steps, st)
+		}
 	}
+	if f.Suspended == nil {
+		f.Suspended = []FocusSuspended{}
+	}
+	sort.SliceStable(f.Suspended, func(i, j int) bool { return f.Suspended[i].Until.Before(f.Suspended[j].Until) })
 	if f.Epics == nil {
 		f.Epics = []FocusEpic{}
 	}
@@ -1182,4 +1233,25 @@ func focusSessions(d *dataset) []FocusAgent {
 		out = []FocusAgent{}
 	}
 	return out
+}
+
+// FocusSuspendQueue holds suspended stories and steps; an entry's
+// deferred_until is when it comes back.
+const FocusSuspendQueue = "focus.suspend"
+
+func suspendedUntil(q map[string]store.QueueEntry, id string, now time.Time) (time.Time, bool) {
+	e, ok := q[id]
+	return e.DeferredUntil, ok && e.DeferredUntil.After(now)
+}
+
+// SuspendFocus puts stories or steps aside until a time; a zero time
+// brings them back now.
+func (a *App) SuspendFocus(ids []string, until time.Time) error {
+	for _, id := range ids {
+		if err := a.Store.SetQueueFlags(FocusSuspendQueue, id, nil, &until, false); err != nil {
+			return err
+		}
+	}
+	a.Changed()
+	return nil
 }
