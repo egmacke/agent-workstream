@@ -1,6 +1,6 @@
 // agent-tracker browser client. No framework, no build step.
 import { initFlow, showView, refresh as refreshFlowView, currentView } from './flow.js';
-import { initAssistant, toggleAssistant, refreshAssistant, assistantOpen } from './assistant.js';
+import { initAssistant, toggleAssistant, refreshAssistant, assistantOpen, focusInput as focusAssistant } from './assistant.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1006,7 +1006,7 @@ async function renderSettingsTab(tab) {
   } else if (tab === 'keys') {
     el.innerHTML = `<dl class="kv">${[['/', 'Search'], ['0–9', 'Switch workspace (0 = All)'], ['[ / ]', 'Previous / next workspace'], ['s', 'Focus workstream switcher'], ['j / k', 'Move selection in a list'],
       ['Enter', 'Open detail'], ['Esc', 'Close detail / dialog'], ['r', 'Refresh all sources'],
-      ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session'], ['a', 'Agents: running and recent sessions'], ['c', 'Claude assistant panel']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+      ['t', 'Toggle theme'], [',', 'Settings'], ['n', 'New Claude session'], ['a', 'Agents: running and recent sessions'], ['c', 'Claude assistant: open, or jump to its input; again to close']].map(([k, v]) => `<dt><kbd class="mono">${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
 }
 
@@ -1651,7 +1651,8 @@ document.addEventListener('keydown', (e) => {
     case 't': $('#btn-theme').click(); break;
     case ',': openSettings(); break;
     case 'n': openNewSession(); break;
-    case 'c': e.preventDefault(); toggleAssistant(); break;
+    // c opens the panel, or jumps to its input when it is open; c again closes it.
+    case 'c': e.preventDefault(); if (assistantOpen() && !$('#assistant').contains(document.activeElement)) focusAssistant(); else toggleAssistant(); break;
     case '?': openSettings('keys'); break;
   }
 });

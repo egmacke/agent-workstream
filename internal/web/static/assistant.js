@@ -54,7 +54,8 @@ export function initAssistant(ctx) {
     if (ex) { ta.value = ex.dataset.example; C.growInput(ta); ta.focus(); }
   });
   wireResize(el);
-  if (localStorage.getItem('assistantOpen') === '1') toggleAssistant(true, false);
+  // Reopened on load: focus the input unless the page put focus somewhere (a dialog).
+  if (localStorage.getItem('assistantOpen') === '1') toggleAssistant(true, document.activeElement === document.body);
 }
 
 export function assistantOpen() { return !$('#assistant')?.hidden; }
@@ -67,10 +68,20 @@ export function toggleAssistant(open = !assistantOpen(), focus = true) {
   $('#btn-assistant')?.setAttribute('aria-expanded', String(open));
   if (open) {
     load();
-    if (focus) $('#as-text').focus();
+    if (focus) focusInput();
   } else {
     clearInterval(A.poll); A.poll = null;
   }
+}
+
+// focusInput puts the caret at the end of the message box once the panel is laid out.
+export function focusInput() {
+  requestAnimationFrame(() => {
+    const ta = $('#as-text');
+    if (!ta || $('#assistant').hidden) return;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  });
 }
 
 function setDock(d, save = true) {

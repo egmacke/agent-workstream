@@ -210,7 +210,7 @@ Your manual links and rejections are preserved across syncs. In the All workspac
 | `r` | Refresh all sources |
 | `t` | Toggle theme |
 | `n` | New Claude session |
-| `c` | Claude assistant panel |
+| `c` | Claude assistant: open it (cursor in its input), or jump to its input when open |
 | `?` | Keyboard help |
 | `Esc` | Close |
 
