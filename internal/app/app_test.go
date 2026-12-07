@@ -14,6 +14,8 @@ import (
 )
 
 func demoApp(t *testing.T) *App {
+	connectors.ResetDemoEdits()
+	t.Cleanup(connectors.ResetDemoEdits)
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
