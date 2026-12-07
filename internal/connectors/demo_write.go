@@ -184,3 +184,12 @@ func (d *demo) Write(ctx context.Context, ws core.Workspace, token string, it co
 	demoEdits.m[it.ID] = e
 	return Result{Message: msg, URL: cur.URL}, nil
 }
+
+// ResetDemoEdits forgets every demo write. The edits live in process memory
+// and are keyed by item id, so tests that each build a fresh demo app call
+// this to start from the plain fixtures.
+func ResetDemoEdits() {
+	demoEdits.Lock()
+	demoEdits.m = map[string]*demoEdit{}
+	demoEdits.Unlock()
+}

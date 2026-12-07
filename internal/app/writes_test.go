@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egmacke/agent-workstream/internal/connectors"
 	"github.com/egmacke/agent-workstream/internal/core"
@@ -24,6 +25,9 @@ func TestDemoWritesApplyOnSync(t *testing.T) {
 			break
 		}
 	}
+	if story.ID == "" {
+		t.Fatal("the demo fixture has no open story")
+	}
 	specs, off, err := a.ItemActions(context.Background(), story.ID)
 	if err != nil || off != "" || specs[0].Kind != "set_state" {
 		t.Fatalf("actions: %v %q %+v", err, off, specs)
@@ -35,9 +39,21 @@ func TestDemoWritesApplyOnSync(t *testing.T) {
 	if _, err := a.ItemAction(context.Background(), story.ID, connectors.Action{Kind: "set_state", Value: "Done", Expect: specs[0].Expect}); !errors.Is(err, connectors.ErrConflict) {
 		t.Fatalf("second write with the old state must conflict: %v", err)
 	}
-	_ = a.SyncNow(context.Background(), "personal-demo", "shortcut")
-	if got, _ := a.Store.Item(story.ID); got.State != "Done" {
-		t.Fatalf("state after sync: %q", got.State)
+	// The write starts a sync of its own; while that runs, SyncNow returns at
+	// once without syncing. Sync until the edit shows, with a deadline.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if err := a.SyncNow(context.Background(), "personal-demo", "shortcut"); err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+		got, _ := a.Store.Item(story.ID)
+		if got.State == "Done" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state after sync: %q (story %s, was %q)", got.State, story.Ref, story.State)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
