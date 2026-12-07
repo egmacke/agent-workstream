@@ -4,6 +4,7 @@
   "packages": {
     ".": {
       "release-type": "go",
+      "release-as": "1.0.0",
       "package-name": "agent-workstream",
       "changelog-path": "CHANGELOG.md",
       "include-component-in-tag": false,
