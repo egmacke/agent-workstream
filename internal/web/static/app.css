@@ -699,3 +699,14 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 #btn-refresh.spinning { animation: spin 1s linear infinite; color: var(--accent); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin, #btn-refresh.spinning { animation-duration: 3s; } .chip.flash { animation: none; } }
+
+/* Epics sidebar scrollbar: thin and quiet, hidden until you point at the
+   bar or scroll it with the keyboard. Standard properties (Firefox,
+   Chrome 121+) with WebKit pseudo-elements for Safari. */
+.fx-nav { scrollbar-width: thin; scrollbar-color: transparent transparent; scrollbar-gutter: stable; }
+.fx-nav:hover, .fx-nav:focus-within { scrollbar-color: color-mix(in srgb, var(--faint) 45%, transparent) transparent; }
+.fx-nav::-webkit-scrollbar { width: 6px; }
+.fx-nav::-webkit-scrollbar-track { background: transparent; }
+.fx-nav::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
+.fx-nav:hover::-webkit-scrollbar-thumb, .fx-nav:focus-within::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--faint) 45%, transparent); }
+.fx-nav::-webkit-scrollbar-thumb:hover { background: var(--faint); }
