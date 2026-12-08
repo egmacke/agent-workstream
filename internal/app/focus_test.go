@@ -26,11 +26,13 @@ func TestFocusTiersAndPriority(t *testing.T) {
 	tier := func(s FocusStep) int {
 		switch {
 		case s.Starts:
-			return 2
+			return 3
 		case s.Kind == "need":
 			return 0
+		case s.Kind == "progress":
+			return 1
 		}
-		return 1
+		return 2
 	}
 	keys := map[string]bool{}
 	for i, s := range f.Steps {
@@ -200,5 +202,62 @@ func TestFocusSuspend(t *testing.T) {
 	k, _ := a.BuildFocus("synap-demo", false)
 	if len(k.Steps) != len(f.Steps)-1 || k.Suspended[0].ID != f.Steps[0].Key {
 		t.Fatalf("key suspend: %d steps, %+v", len(k.Steps), k.Suspended)
+	}
+}
+
+// Every started story of mine is a step: one another step does not cover
+// becomes "Continue", and putting it on hold takes it out of work in
+// progress until it is resumed.
+func TestFocusInProgressStepsAndHold(t *testing.T) {
+	a := demoApp(t)
+	f, err := a.BuildFocus("synap-demo", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := map[string]bool{}
+	var cont *FocusStep
+	for i, s := range f.Steps {
+		for _, r := range s.Items {
+			covered[r.ID] = true
+		}
+		if s.Kind == "progress" {
+			if s.Code != "continue" || len(s.Items) != 1 || s.Prompt == "" {
+				t.Fatalf("progress step %+v", s)
+			}
+			if cont == nil {
+				cont = &f.Steps[i]
+			}
+		}
+	}
+	for _, m := range f.Moving {
+		if !covered[m.ID] {
+			t.Fatalf("started story %s is not in any step", m.Ref)
+		}
+	}
+	if cont == nil {
+		t.Fatal("the demo has no in-progress step")
+	}
+	id := cont.Items[0].ID
+	if err := a.SuspendFocus([]string{id}, FocusHoldUntil); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := a.BuildFocus("synap-demo", false)
+	for _, s := range g.Steps {
+		if s.Key == cont.Key {
+			t.Fatal("on-hold step still listed")
+		}
+	}
+	if len(g.Suspended) != 1 || !g.Suspended[0].Hold || g.Suspended[0].ID != id {
+		t.Fatalf("suspended = %+v", g.Suspended)
+	}
+	if g.Summary.InFlightStory != f.Summary.InFlightStory-1 || g.Summary.InFlight > f.Summary.InFlight {
+		t.Fatalf("on hold must leave WIP: %+v, was %+v", g.Summary, f.Summary)
+	}
+	if err := a.SuspendFocus([]string{id}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := a.BuildFocus("synap-demo", false)
+	if len(h.Suspended) != 0 || h.Summary != f.Summary {
+		t.Fatalf("not resumed: %+v", h.Summary)
 	}
 }

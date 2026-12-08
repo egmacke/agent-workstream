@@ -741,3 +741,10 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 /* pairing PIN */
 .pin { font-size: 2rem; letter-spacing: .25em; margin: .25rem 0; }
 .pin-input { font-size: 1.25rem; letter-spacing: .2em; width: 9ch; }
+
+/* in-progress steps: work already started that waits on you */
+.fx-line.progress { background: repeating-linear-gradient(to bottom, var(--accent) 0 4px, transparent 4px 12px); background-size: 3px 12px; animation: fx-flow 1.2s linear infinite; }
+.fx-dot.progress { border-color: var(--accent); color: var(--accent); } .fx-dot.now.progress { background: var(--accent); color: var(--accent-ink); }
+.fx-pulse.progress { border-color: var(--accent); }
+.fx-tag.progress { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.fx-stat.progress .fx-stat-v { color: var(--accent); }
