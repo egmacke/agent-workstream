@@ -339,6 +339,9 @@ div.fx-stat { cursor: default; }
 .ck-list li { display: flex; gap: 13px; align-items: center; justify-content: space-between; padding: 7.5px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .ck-main { display: flex; gap: 10.5px; align-items: baseline; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ck-meta { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.ck-list li[hidden] { display: none; }
+.ck-tools { margin-bottom: 10px; }
+.ck-tools input[type=search] { flex: 1 1 240px; min-width: 0; }
 .ck-pick { display: flex; gap: 10.5px; align-items: center; flex: 1; }
 .ck-where { border: 0; padding: 0; margin: 0; display: grid; gap: 5px; }
 .ck-where legend { color: var(--muted); margin-bottom: 5px; }

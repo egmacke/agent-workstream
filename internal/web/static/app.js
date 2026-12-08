@@ -1193,7 +1193,12 @@ async function renderCheckouts(el, found) {
   el.innerHTML = `<p class="faint">Existing checkouts, worktrees or other directories where agents can start. When you pick up work, the best match for the story or PR (same repository, a branch for it) is suggested. Each path must be inside its environment's approved roots.</p>
     ${list.length ? `<ul class="ck-list">${list.map((c, i) => `<li>${checkoutLine(c)}<button class="btn small" type="button" data-ck-del="${i}">Remove</button></li>`).join('')}</ul>` : '<p class="faint">No checkouts saved yet.</p>'}
     <div class="line">${envs.filter((e) => (e.kind || 'local') === 'local').map((e) => `<button class="btn" type="button" data-ck-find="${esc(e.id)}">Find checkouts in ${esc(e.id)}</button>`).join(' ')}</div>
-    ${found ? (fresh.length ? `<h3 data-open>Found ${fresh.length}</h3><ul class="ck-list">${fresh.map((c, i) => `<li><label class="ck-pick"><input type="checkbox" data-ck-new="${i}" checked> ${checkoutLine(c)}</label></li>`).join('')}</ul>
+    ${found ? (fresh.length ? `<h3 data-open>Found ${fresh.length}</h3>
+      <div class="line ck-tools"><input type="search" id="ck-filter" placeholder="Filter by repository, path or branch" aria-label="Filter found checkouts" list="ck-repos" value="${esc(S.ckFilter || '')}">
+        <datalist id="ck-repos">${[...new Set(fresh.map((c) => c.repo).filter(Boolean))].sort().map((r) => `<option value="${esc(r)}">`).join('')}</datalist>
+        <button class="btn small" type="button" id="ck-all">Select all</button> <button class="btn small" type="button" id="ck-none">Unselect all</button>
+        <span class="faint" id="ck-count" aria-live="polite"></span></div>
+      <ul class="ck-list">${fresh.map((c, i) => `<li data-ck-row="${i}"><label class="ck-pick"><input type="checkbox" data-ck-new="${i}" checked> ${checkoutLine(c)}</label></li>`).join('')}</ul>
       <div class="line"><button class="btn primary" type="button" id="ck-add-found">Add selected</button></div>` : '<p class="faint">No new checkouts found.</p>') : ''}
     <details class="add"><summary>Add a checkout by path</summary>
     <form id="ck-form" class="form">
@@ -1211,7 +1216,34 @@ async function renderCheckouts(el, found) {
       try { const r = await api('/api/checkouts/discover', { env: b.dataset.ckFind }); renderCheckouts(el, r.checkouts || []); } catch (e) { toast(e.message, true); b.disabled = false; }
     };
   });
-  $('#ck-add-found', el) && ($('#ck-add-found', el).onclick = () => save([...list, ...fresh.filter((_, i) => $(`[data-ck-new="${i}"]`, el).checked)]));
+  // Found checkouts: filter by repository (owner/name from origin), path, name
+  // or branch. Select all / Unselect all and Add selected act on the rows shown.
+  const shown = (i) => !$(`[data-ck-row="${i}"]`, el).hidden;
+  const picked = () => fresh.filter((_, i) => shown(i) && $(`[data-ck-new="${i}"]`, el).checked);
+  const recount = () => {
+    const n = fresh.filter((_, i) => shown(i)).length;
+    const k = picked().length;
+    $('#ck-count', el).textContent = `${k} of ${n} selected${n < fresh.length ? ` (${fresh.length - n} hidden by the filter)` : ''}`;
+    $('#ck-add-found', el).disabled = !k;
+    $('#ck-add-found', el).textContent = k ? `Add ${k} selected` : 'Add selected';
+  };
+  const applyFilter = () => {
+    const q = (S.ckFilter || '').toLowerCase().trim();
+    fresh.forEach((c, i) => {
+      const hay = [c.repo, c.path, c.label, c.branch].filter(Boolean).join(' ').toLowerCase();
+      $(`[data-ck-row="${i}"]`, el).hidden = !!q && !q.split(/\s+/).every((w) => hay.includes(w));
+    });
+    recount();
+  };
+  const setShown = (on) => { fresh.forEach((_, i) => { if (shown(i)) $(`[data-ck-new="${i}"]`, el).checked = on; }); recount(); };
+  if ($('#ck-filter', el)) {
+    $('#ck-filter', el).oninput = (e) => { S.ckFilter = e.target.value; applyFilter(); };
+    $('#ck-all', el).onclick = () => setShown(true);
+    $('#ck-none', el).onclick = () => setShown(false);
+    $$('[data-ck-new]', el).forEach((b) => { b.onchange = recount; });
+    $('#ck-add-found', el).onclick = () => save([...list, ...picked()]);
+    applyFilter();
+  }
   $('#ck-form', el).onsubmit = (e) => { e.preventDefault(); save([...list, { env: $('#ck-env').value, path: $('#ck-path').value.trim(), label: $('#ck-label').value.trim() }]); };
 }
 
