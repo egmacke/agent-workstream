@@ -51,6 +51,9 @@ export function initFocus(ctx) {
     const m = $('.fx-skip[open]');
     if (e.key === 'Escape' && m) { e.stopPropagation(); m.open = false; $('summary', m).focus(); }
   }, true);
+  el.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-fsel]')) { e.preventDefault(); e.target.click(); }
+  });
   el.addEventListener('dragstart', onDragStart);
   el.addEventListener('dragover', onDragOver);
   el.addEventListener('dragleave', (e) => e.target.closest?.('[data-epic-row]')?.classList.remove('drop'));
@@ -297,11 +300,25 @@ const HOLD_TIP = 'Out of your focus and of work in progress until you resume it'
 // of the list and does not count toward work in progress.
 function skipMenu(st) {
   return `<details class="fx-skip"><summary class="btn" title="Move to the end, put aside for a while, or put on hold">Skip for now ▾</summary>
-    <div class="fx-skip-pop" role="menu">
-      <button type="button" role="menuitem" data-fskip="${esc(st.key)}">Move to the end of the list</button>
+    <div class="fx-skip-pop" role="menu">${skipItems(st)}</div></details>`;
+}
+
+function skipItems(st) {
+  return `<button type="button" role="menuitem" data-fskip="${esc(st.key)}">Move to the end of the list</button>
       <button type="button" role="menuitem" data-fsuspend="hold" data-key="${esc(st.key)}" title="${HOLD_TIP}">Put on hold <span class="faint">(until you resume it)</span></button>
       <div class="fx-skip-h">Suspend for <span class="faint">(leaves your work in progress)</span></div>
-      ${SUSPEND.map(([k, l]) => `<button type="button" role="menuitem" data-fsuspend="${k}" data-key="${esc(st.key)}">${l}</button>`).join('')}
+      ${SUSPEND.map(([k, l]) => `<button type="button" role="menuitem" data-fsuspend="${k}" data-key="${esc(st.key)}">${l}</button>`).join('')}`;
+}
+
+// moreMenu: the actions for a step that is not Now, behind one "…" button:
+// make it Now, mark it done, or skip it (the same choices as Skip for now).
+function moreMenu(st, below) {
+  return `<details class="fx-skip fx-more"><summary class="btn" title="Do this now, mark done or skip" aria-label="More actions for ${esc(st.title)}">…</summary>
+    <div class="fx-skip-pop" role="menu">
+      <button type="button" role="menuitem" data-ffocus="${esc(st.key)}" title="Moves this step to the top, as Now">${below ? 'Start anyway' : 'Do this now'}</button>
+      <button type="button" role="menuitem" data-fdone="${esc(st.key)}">Mark done</button>
+      <div class="fx-skip-h">Skip for now</div>
+      ${skipItems(st)}
     </div></details>`;
 }
 
@@ -336,7 +353,11 @@ function suspendedList(d) {
   return `<details class="fx-susp"${X.suspOpen ? ' open' : ''}><summary>On hold and suspended <span class="fx-n">${groups.size}</span></summary><ul>${rows.join('')}</ul></details>`;
 }
 
+// stepRow draws a step: the first as the Now card, the one you selected as
+// a full card in its own place (selecting does not change the order), and
+// the rest as compact rows you can click to select.
 function stepRow(st, n, now, below, last) {
+  const sel = !now && X.sel === st.key;
   const k = KIND[st.kind] || KIND.need;
   const [label, tip] = actLabel(st);
   const epics = st.epics.filter((e) => e !== X.epic && e !== 'none');
@@ -352,23 +373,25 @@ function stepRow(st, n, now, below, last) {
   const kind = (ACT[st.code] || [])[1];
   const taken = busy(st);
   const rail = `<span class="fx-rail" aria-hidden="true">${last ? '' : `<span class="fx-line ${below ? 'gate' : k.cls}"></span>`}${now ? `<span class="fx-pulse ${k.cls}"></span>` : ''}<span class="fx-dot ${k.cls}${now ? ' now' : ''}">${n}</span></span>`;
-  if (now) {
-    return `<li class="fx-step now">${rail}<div class="fx-card">
-      <div class="fx-tags"><strong class="fx-now">Now</strong><span class="fx-tag ${k.cls}">${k.tag}</span>${agentBadge(st)}${etags}</div>
+  if (now || sel) {
+    return `<li class="fx-step${now ? ' now' : ' sel'}${below ? ' below' : ''}">${rail}<div class="fx-card"${sel ? ` data-fsel="${esc(st.key)}" tabindex="-1"` : ''}>
+      <div class="fx-tags">${now ? '<strong class="fx-now">Now</strong>' : `<strong class="fx-now fx-selnote">Step ${n}</strong>`}<span class="fx-tag ${k.cls}">${k.tag}</span>${agentBadge(st)}${etags}</div>
       <h3>${esc(st.title)}</h3><p class="fx-why">${part}${esc(st.why)}</p>
       ${st.first ? `<p class="fx-first"><strong>Why first:</strong> ${esc(st.first)}</p>` : ''}
       ${chips ? `<div class="fx-chips">${chips}</div>` : ''}
       <div class="fx-acts">
         ${taken ? `<button type="button" class="btn primary" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : `<button type="button" class="btn primary" data-fact="${esc(st.key)}" title="${esc(tip)}">${esc(label)}</button>`}
         ${kind === 'agent' && hasURL ? `<a class="btn" href="${esc(st.url)}" target="_blank" rel="noopener" title="Opens ${esc(st.url)} in a new tab">Open ${esc(linkLabel(st.url))} ↗</a>` : ''}
+        ${sel ? `<button type="button" class="btn" data-ffocus="${esc(st.key)}" title="Moves this step to the top, as Now">${below ? 'Start anyway' : 'Do this now'}</button>` : ''}
         <button type="button" class="btn" data-fdone="${esc(st.key)}">Mark done</button>
         ${skipMenu(st)}
+        ${sel ? `<button type="button" class="btn fx-unsel" data-fsel="${esc(st.key)}" title="Show this step as a row again">Collapse</button>` : ''}
       </div></div></li>`;
   }
-  return `<li class="fx-step${below ? ' below' : ''}${taken ? ' taken' : ''}">${rail}<div class="fx-row">
+  return `<li class="fx-step${below ? ' below' : ''}${taken ? ' taken' : ''}">${rail}<div class="fx-row" data-fsel="${esc(st.key)}" tabindex="0" aria-expanded="false" title="Show the full card">
     <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span>${store('focus.skip', {})[st.key] ? '<span class="fx-tag skipped" title="You skipped this; Do this now brings it back">skipped</span>' : ''}${agentBadge(st)}<span class="fx-title">${esc(st.title)}</span></div>
       <p class="fx-why">${part}${esc(st.why)}</p>${etags ? `<div class="fx-tags">${etags}</div>` : ''}</div>
-    ${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : `<button type="button" class="btn" data-ffocus="${esc(st.key)}" title="Moves this step to the top, as Now">${below ? 'Start anyway' : 'Do this now'}</button>`}</div></li>`;
+    <div class="fx-row-acts">${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : ''}${moreMenu(st, below)}</div></div></li>`;
 }
 
 // ------------------------------------------------------------------ events
@@ -376,7 +399,7 @@ function stepRow(st, n, now, below, last) {
 async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
-  const b = t.closest('[data-epic],[data-fnav],[data-ffold],[data-fsuspend],[data-fresume],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned]');
+  const b = t.closest('[data-epic],[data-fnav],[data-ffold],[data-fsuspend],[data-fresume],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned],[data-fsel]');
   if (!b) {
     // Wide screens: a click on the epics sidebar's empty space (not an epic,
     // control or text you are selecting) collapses or expands it.
@@ -393,6 +416,15 @@ async function onClick(e) {
     return;
   }
   // Small screens fold the epic list away (CSS); it closes again once an epic is chosen.
+  if ('fsel' in ds) {
+    // Links, menus and text you are selecting keep their own behavior.
+    if (t !== b && t.closest('a, details, input, label, select, textarea')) return;
+    if (String(getSelection())) return;
+    X.sel = X.sel === ds.fsel ? '' : ds.fsel;
+    render();
+    $(`#focus-view [data-fsel="${CSS.escape(ds.fsel)}"]`)?.focus();
+    return;
+  }
   if ('ffold' in ds) { toggleEpicsFold(); $('#focus-view [data-ffold]')?.focus(); return; }
   if ('fnav' in ds) { X.nav = !X.nav; render(); $('#focus-view [data-fnav]')?.focus(); return; }
   if ('epic' in ds) { X.epic = ds.epic; X.filter = ''; X.nav = false; render(); ($$(`#focus-view [data-epic="${CSS.escape(ds.epic)}"]`).find((x) => x.offsetParent) || $('#focus-view .fx-scope [data-epic]'))?.focus(); return; }
