@@ -616,7 +616,8 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .fx-acts { gap: 8px; }
   .fx-acts .btn { flex: 1 1 auto; text-align: center; }
   .fx-row { grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 18px; }
-  .fx-row > .btn { justify-self: start; }
+  .fx-row > .btn, .fx-row > .fx-row-acts { justify-self: start; }
+  .fx-more .fx-skip-pop { left: 0; right: auto; }
   .fx-title { overflow-wrap: anywhere; }
   .fx-gate { padding-bottom: 18px; }
   .fx-limit { flex-wrap: wrap; }
@@ -730,6 +731,10 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 .fx-skip-pop button { text-align: left; border: 0; background: transparent; border-radius: 5px; padding: 7px 10px; cursor: pointer; font: inherit; color: inherit; }
 .fx-skip-pop button:hover, .fx-skip-pop button:focus-visible { background: var(--panel-2); }
 .fx-skip-h { margin: 6px 4px 2px; padding: 6px 6px 2px; border-top: 1px solid var(--line); font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.fx-row-acts { display: flex; gap: 8px; align-items: center; }
+.fx-more > summary { min-width: 36px; text-align: center; font-weight: 700; letter-spacing: .1em; }
+.fx-more .fx-skip-pop { left: auto; right: 0; }
+.fx-skip-pop > .fx-skip-h:first-of-type { margin-top: 4px; }
 .fx-skip-h .faint { text-transform: none; letter-spacing: 0; font-weight: 400; }
 /* Suspended work, under the steps. */
 .fx-susp { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 12px; }

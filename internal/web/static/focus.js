@@ -297,11 +297,25 @@ const HOLD_TIP = 'Out of your focus and of work in progress until you resume it'
 // of the list and does not count toward work in progress.
 function skipMenu(st) {
   return `<details class="fx-skip"><summary class="btn" title="Move to the end, put aside for a while, or put on hold">Skip for now ▾</summary>
-    <div class="fx-skip-pop" role="menu">
-      <button type="button" role="menuitem" data-fskip="${esc(st.key)}">Move to the end of the list</button>
+    <div class="fx-skip-pop" role="menu">${skipItems(st)}</div></details>`;
+}
+
+function skipItems(st) {
+  return `<button type="button" role="menuitem" data-fskip="${esc(st.key)}">Move to the end of the list</button>
       <button type="button" role="menuitem" data-fsuspend="hold" data-key="${esc(st.key)}" title="${HOLD_TIP}">Put on hold <span class="faint">(until you resume it)</span></button>
       <div class="fx-skip-h">Suspend for <span class="faint">(leaves your work in progress)</span></div>
-      ${SUSPEND.map(([k, l]) => `<button type="button" role="menuitem" data-fsuspend="${k}" data-key="${esc(st.key)}">${l}</button>`).join('')}
+      ${SUSPEND.map(([k, l]) => `<button type="button" role="menuitem" data-fsuspend="${k}" data-key="${esc(st.key)}">${l}</button>`).join('')}`;
+}
+
+// moreMenu: the actions for a step that is not Now, behind one "…" button:
+// make it Now, mark it done, or skip it (the same choices as Skip for now).
+function moreMenu(st, below) {
+  return `<details class="fx-skip fx-more"><summary class="btn" title="Do this now, mark done or skip" aria-label="More actions for ${esc(st.title)}">…</summary>
+    <div class="fx-skip-pop" role="menu">
+      <button type="button" role="menuitem" data-ffocus="${esc(st.key)}" title="Moves this step to the top, as Now">${below ? 'Start anyway' : 'Do this now'}</button>
+      <button type="button" role="menuitem" data-fdone="${esc(st.key)}">Mark done</button>
+      <div class="fx-skip-h">Skip for now</div>
+      ${skipItems(st)}
     </div></details>`;
 }
 
@@ -368,7 +382,7 @@ function stepRow(st, n, now, below, last) {
   return `<li class="fx-step${below ? ' below' : ''}${taken ? ' taken' : ''}">${rail}<div class="fx-row">
     <div class="fx-row-b"><div class="fx-tags"><span class="fx-tag ${k.cls}">${k.tag}</span>${store('focus.skip', {})[st.key] ? '<span class="fx-tag skipped" title="You skipped this; Do this now brings it back">skipped</span>' : ''}${agentBadge(st)}<span class="fx-title">${esc(st.title)}</span></div>
       <p class="fx-why">${part}${esc(st.why)}</p>${etags ? `<div class="fx-tags">${etags}</div>` : ''}</div>
-    ${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : `<button type="button" class="btn" data-ffocus="${esc(st.key)}" title="Moves this step to the top, as Now">${below ? 'Start anyway' : 'Do this now'}</button>`}</div></li>`;
+    <div class="fx-row-acts">${taken ? `<button type="button" class="btn" data-fsess="${esc(st.agents[0].session_id)}" title="Opens the agent already working on this">Open agent session</button>` : ''}${moreMenu(st, below)}</div></div></li>`;
 }
 
 // ------------------------------------------------------------------ events
