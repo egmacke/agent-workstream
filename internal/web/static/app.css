@@ -763,9 +763,14 @@ details.sect-h3 > summary { padding: 10px 15px; }
 details.sect-h3 > summary > h3 { font-size: 15px; }
 details.sect-h3[open] > summary { border-bottom: 1px solid var(--line); }
 details.sect-h3 > :not(summary) { margin-left: 15px; margin-right: 15px; }
-details.sect-h3[open]::after { content: ''; display: block; height: 10px; }
+details.sect-h3[open] > summary { margin-bottom: 12px; }
+details.sect-h3[open]::after { content: ''; display: block; height: 12px; }
 details.sect-h4 { margin: 10px 15px 10px 0; }
-details.sect-h4[open] > summary { margin-bottom: 7.5px; }
+details.sect-h4[open] > summary { margin-bottom: 8px; }
+/* Same gap under every header and above every bottom edge, whatever the
+   content starts or ends with (paragraph, card, form, list). */
+details.sect > summary + * { margin-top: 0; }
+details.sect > :last-child { margin-bottom: 0; }
 details.sect-h4 > :not(summary) { margin-left: 18px; }
 details.add { border: 1px dashed var(--line); border-radius: var(--r); padding: 7.5px 15px; margin: 10px 0; }
 details.add > summary { cursor: pointer; color: var(--accent); font-weight: 600; list-style: none; }
