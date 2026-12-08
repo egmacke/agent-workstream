@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.0](https://github.com/egmacke/agent-workstream/compare/v1.0.0...v1.1.0) (2026-12-08)
+
+
+### Features
+
+* collapsible settings sections with one layout across tabs ([#26](https://github.com/egmacke/agent-workstream/issues/26)) ([d4425e1](https://github.com/egmacke/agent-workstream/commit/d4425e1752f0a6ba8792f74b60a39dce5554f6d9))
+* discover instances on the local network and pair them with a PIN ([#21](https://github.com/egmacke/agent-workstream/issues/21)) ([ec54c48](https://github.com/egmacke/agent-workstream/commit/ec54c4877dd36ab8899c44bb85f9baf38a466d1a))
+* show started stories as focus steps and let skip put them on hold ([#22](https://github.com/egmacke/agent-workstream/issues/22)) ([de25ccf](https://github.com/egmacke/agent-workstream/commit/de25ccf17c3c98a6e203e1b9540855bc34298162))
+
+
+### Bug fixes
+
+* stop pinning releases to 1.0.0 ([#24](https://github.com/egmacke/agent-workstream/issues/24)) ([66c4647](https://github.com/egmacke/agent-workstream/commit/66c4647cacd3eb5bf28561dfcc862cbdbabd8090))
+* unpack the release archive in install.sh ([#19](https://github.com/egmacke/agent-workstream/issues/19)) ([0737f6a](https://github.com/egmacke/agent-workstream/commit/0737f6af6ee055c8822b87ab0d9a0044ad8f0d56))
+
 ## [1.0.0](https://github.com/egmacke/agent-workstream/compare/v0.1.0...v1.0.0) (2026-12-07)
 
 
