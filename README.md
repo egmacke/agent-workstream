@@ -362,7 +362,7 @@ An SSH environment lets the dashboard discover, start and control Claude session
 
 **Set up a host.** Nothing needs installing by hand. The host needs `sshd`, a POSIX shell, and Claude Code installed and logged in once.
 
-1. Add the host under **Settings → Remote**. Fill in the SSH host or alias and the allowed roots on the host. For hook relay, also give a port such as 7789.
+1. Add the host under **Settings → Remote → Add an SSH host**. Fill in the SSH host or alias and the allowed roots on the host. For hook relay, also give a port such as 7789.
 2. That's it. The dashboard connects. If agent-workstream is missing on the host, it installs it (*Install and update agent-workstream on the host automatically*, on by default):
    - It checks the host's OS and architecture.
    - It copies agent-workstream to `~/.local/bin/agent-workstream`: this binary, or for another platform a build that `./scripts/install.sh` makes in `~/.local/share/agent-workstream/dist/` (linux/darwin, amd64/arm64).
