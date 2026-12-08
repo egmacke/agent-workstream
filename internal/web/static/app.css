@@ -748,3 +748,28 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 .fx-pulse.progress { border-color: var(--accent); }
 .fx-tag.progress { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .fx-stat.progress .fx-stat-v { color: var(--accent); }
+
+/* Settings tabs share one layout: an intro and status at the top, then
+   collapsible sections (h3, cards) holding subsections (h4) and add blocks. */
+#settings-body section.full { display: block; }
+details.sect > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+details.sect > summary::-webkit-details-marker { display: none; }
+details.sect > summary::before { content: '▸'; color: var(--muted); font-size: .8em; width: 1em; flex: none; transition: transform .15s; }
+details.sect[open] > summary::before { transform: rotate(90deg); }
+details.sect > summary > h3, details.sect > summary > h4 { display: inline; margin: 0; }
+details.sect > summary:hover > h3, details.sect > summary:hover > h4 { color: var(--accent); }
+details.sect-h3 { border: 1px solid var(--line); border-radius: var(--r); margin: 0 0 10px; }
+details.sect-h3 > summary { padding: 10px 15px; }
+details.sect-h3 > summary > h3 { font-size: 15px; }
+details.sect-h3[open] > summary { border-bottom: 1px solid var(--line); }
+details.sect-h3 > :not(summary) { margin-left: 15px; margin-right: 15px; }
+details.sect-h3[open]::after { content: ''; display: block; height: 10px; }
+details.sect-h4 { margin: 10px 15px 10px 0; }
+details.sect-h4[open] > summary { margin-bottom: 7.5px; }
+details.sect-h4 > :not(summary) { margin-left: 18px; }
+details.add { border: 1px dashed var(--line); border-radius: var(--r); padding: 7.5px 15px; margin: 10px 0; }
+details.add > summary { cursor: pointer; color: var(--accent); font-weight: 600; list-style: none; }
+details.add > summary::-webkit-details-marker { display: none; }
+details.add > summary::before { content: '+ '; }
+details.add[open] > summary::before { content: '− '; }
+details.add[open] > summary { margin-bottom: 10px; }

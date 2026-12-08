@@ -923,7 +923,61 @@ function again(tab) { if (S.settingsTab === tab && !$('#modal').hidden && $('#se
 // guard makes a click handler report failures instead of failing silently.
 const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
 
+// Collapsible settings sections. Every <h3>/<h4> heading in a settings tab, with
+// the content up to the next heading, becomes a <details> section. Tabs render
+// (and re-render) freely; an observer wraps whatever they draw. Sections start
+// collapsed, so a tab opens as a short list of headings; the ones you open are
+// remembered per tab. A heading with data-open (fresh results, say) starts open.
+const OPEN_KEY = 'settings.open';
+const opened = new Set((() => { try { return JSON.parse(localStorage.getItem(OPEN_KEY) || '[]'); } catch { return []; } })());
+// Counts in headings ("SSH hosts (2)") do not change the key.
+const sectKey = (title) => S.settingsTab + ':' + title.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
+function setOpened(key, open) {
+  open ? opened.add(key) : opened.delete(key);
+  try { localStorage.setItem(OPEN_KEY, JSON.stringify([...opened])); } catch {}
+}
+function wrapSections(root, tag, stops) {
+  for (const h of [...root.querySelectorAll(tag)]) {
+    if (h.closest('summary, .no-collapse')) continue;
+    const parent = h.parentNode;
+    const det = document.createElement('details');
+    det.className = 'sect sect-' + tag;
+    const key = sectKey(h.textContent);
+    det.open = h.hasAttribute('data-open') || opened.has(key);
+    const sum = document.createElement('summary');
+    parent.insertBefore(det, h);
+    sum.appendChild(h);
+    det.appendChild(sum);
+    // Take the following siblings up to the next heading, a block holding one, or
+    // a .sect-break (a block that fills in its own sections later).
+    while (det.nextSibling) {
+      const n = det.nextSibling;
+      if (n.nodeType === 1 && (n.matches(stops + ', .sect-break') || n.querySelector(stops))) break;
+      det.appendChild(n);
+    }
+    det.addEventListener('toggle', () => setOpened(key, det.open));
+  }
+}
+function collapsify(root) {
+  wrapSections(root, 'h3', 'h3');
+  wrapSections(root, 'h4', 'h3, h4');
+}
+let settingsObserver;
+function watchSettings() {
+  const body = $('#settings-body');
+  if (!body) return;
+  settingsObserver?.disconnect();
+  let queued = false;
+  settingsObserver = new MutationObserver(() => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; collapsify(body); });
+  });
+  settingsObserver.observe(body, { childList: true, subtree: true });
+}
+
 async function renderSettingsTab(tab) {
+  watchSettings();
   S.settingsTab = tab;
   $$('#modal [data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
   const el = $('#settings-body');
@@ -940,7 +994,7 @@ async function renderSettingsTab(tab) {
         <label for="f-id">ID</label><input type="text" id="f-id" class="mono" value="${esc(w.id)}" ${w.id ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
         <label for="f-name">Name</label><input type="text" id="f-name" value="${esc(w.name)}">
         <label for="f-sync">Sync every (minutes)</label><input type="text" id="f-sync" value="${esc(w.sync_minutes || 5)}">
-        <fieldset class="full"><legend>Shortcut</legend><div class="form">
+        <section class="full"><h3>Shortcut</h3><div class="form">
           <label for="f-sc-en">Enabled</label><input type="checkbox" id="f-sc-en" ${w.shortcut?.enabled ? 'checked' : ''}>
           <label for="f-sc-w">Allow changes (state, owner, comments)</label><input type="checkbox" id="f-sc-w" ${w.shortcut?.allow_writes ? 'checked' : ''}>
           <label for="f-sc-tok">API token ${w.secrets?.shortcut ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-sc-tok" placeholder="${w.secrets?.shortcut ? '•••• (leave blank to keep)' : 'Shortcut API token'}" autocomplete="off">
@@ -950,34 +1004,34 @@ async function renderSettingsTab(tab) {
           <label for="f-sc-active">Active states</label><textarea id="f-sc-active">${esc(lines(w.shortcut?.active_states))}</textarea>
           <label for="f-sc-epic">Upcoming epic states</label><textarea id="f-sc-epic">${esc(lines(w.shortcut?.epic_states))}</textarea>
           <label for="f-sc-team">Include team stories in active epics</label><input type="checkbox" id="f-sc-team" ${w.shortcut?.include_team ? 'checked' : ''}>
-        </div></fieldset>
-        <fieldset class="full"><legend>GitHub</legend><div class="form">
+        </div></section>
+        <section class="full"><h3>GitHub</h3><div class="form">
           <label for="f-gh-en">Enabled</label><input type="checkbox" id="f-gh-en" ${w.github?.enabled ? 'checked' : ''}>
           <label for="f-gh-w">Allow changes (comment, review, re-run, merge)</label><input type="checkbox" id="f-gh-w" ${w.github?.allow_writes ? 'checked' : ''}>
           <label for="f-gh-tok">Token ${w.secrets?.github ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-gh-tok" placeholder="${w.secrets?.github ? '•••• (leave blank to keep)' : 'Fine-grained token (see README for permissions)'}" autocomplete="off">
           <label for="f-gh-gh">Use <code>gh auth token</code> if no token</label><input type="checkbox" id="f-gh-gh" ${w.github?.use_gh ? 'checked' : ''}>
           <label for="f-gh-login">My login</label><input type="text" id="f-gh-login" class="mono" value="${esc(w.github?.login || '')}">
           <label for="f-gh-repos">Repositories (owner/name)</label><textarea id="f-gh-repos" class="mono">${esc(lines(w.github?.repos))}</textarea>
-        </div></fieldset>
-        <fieldset class="full"><legend>Notion (configured data sources only)</legend><div class="form">
+        </div></section>
+        <section class="full"><h3>Notion (configured data sources only)</h3><div class="form">
           <label for="f-no-en">Enabled</label><input type="checkbox" id="f-no-en" ${w.notion?.enabled ? 'checked' : ''}>
           <label for="f-no-w">Allow changes (status, comments)</label><input type="checkbox" id="f-no-w" ${w.notion?.allow_writes ? 'checked' : ''}>
           <label for="f-no-tok">Integration token ${w.secrets?.notion ? '<span class="basis">set</span>' : ''}</label><input type="password" id="f-no-tok" placeholder="${w.secrets?.notion ? '•••• (leave blank to keep)' : 'Internal integration secret'}" autocomplete="off">
           <label class="full">Data sources — one per line: <code>data_source_id | name | title prop | status prop | owner prop | priority prop | Shortcut-epic prop | date prop | active values; | next values;</code></label>
           <textarea id="f-no-src" class="full mono">${esc(src.map((s) => [s.id, s.name, s.title_prop, s.status_prop, s.owner_prop, s.priority_prop, s.epic_prop, s.date_prop, (s.active_values || []).join(';'), (s.next_values || []).join(';')].join(' | ')).join('\n'))}</textarea>
-        </div></fieldset>
-        <fieldset class="full"><legend>Execution environment (primary Linux host)</legend><div class="form">
+        </div></section>
+        <section class="full"><h3>Execution environment (primary Linux host)</h3><div class="form">
           <label for="f-env-id">Environment id</label><input type="text" id="f-env-id" class="mono" value="${esc(env.id)}">
           <label for="f-env-profile">Claude profile (CLAUDE_CONFIG_DIR; blank = ~/.claude)</label><input type="text" id="f-env-profile" class="mono" value="${esc(env.profile || '')}">
           <label for="f-env-roots">Allowed checkout roots</label><textarea id="f-env-roots" class="mono">${esc(lines(env.roots))}</textarea>
           <label for="f-env-en">Enabled</label><input type="checkbox" id="f-env-en" ${env.enabled ? 'checked' : ''}>
           <p class="full faint">Remote hosts are added under Settings → Remote, as SSH environments.</p>
-        </div></fieldset>
-        <fieldset class="full"><legend>Identities</legend><div class="form">
+        </div></section>
+        <section class="full"><h3>Identities</h3><div class="form">
           <label for="f-me-sc">My Shortcut mention name</label><input type="text" id="f-me-sc" class="mono" value="${esc(me.shortcut || '')}">
           <label for="f-me-gh">My GitHub login</label><input type="text" id="f-me-gh" class="mono" value="${esc(me.github || '')}">
           <label for="f-me-no">My Notion name</label><input type="text" id="f-me-no" value="${esc(me.notion || '')}">
-        </div></fieldset>
+        </div></section>
         <div class="full line"><button class="btn primary" type="submit">Save</button> ${w.id ? `<button class="btn" type="button" id="ws-sync">Sync now</button> <button class="btn danger" type="button" id="ws-delete">Delete workspace</button>` : ''}
           ${w.demo ? `<button class="btn" type="button" id="ws-demo-fail" title="Simulate an unauthorised GitHub connector">Toggle simulated GitHub failure</button>` : ''}</div>
       </form>`;
@@ -999,7 +1053,8 @@ async function renderSettingsTab(tab) {
   } else if (tab === 'workstreams') {
     const streams = S.boot.workstreams || [];
     el.innerHTML = `<p class="faint">A workstream filters a workspace by Shortcut epic ids, labels, repositories, worktree paths or explicit items. Linked PRs, stories and projects follow.</p>
-      ${streams.map((s) => streamForm(s)).join('')}<h3>New workstream</h3>${streamForm({ id: '', workspace: S.boot.workspaces[0]?.id || '', name: '' })}`;
+      ${streams.map((s) => `<h3>${esc(s.name || s.id)}</h3>${streamForm(s)}`).join('') || '<p class="faint">No workstreams yet.</p>'}
+      <details class="add"><summary>Add a workstream</summary>${streamForm({ id: '', workspace: S.boot.workspaces[0]?.id || '', name: '' })}</details>`;
     $$('.stream-form').forEach((f) => { f.onsubmit = (e) => { e.preventDefault(); saveStream(f); }; });
     $$('[data-del-stream]').forEach((b) => { b.onclick = guard(async () => { await api('/api/workstreams/delete', { id: b.dataset.delStream }); await reboot(); again('workstreams'); }); });
   } else if (tab === 'claude') {
@@ -1138,14 +1193,14 @@ async function renderCheckouts(el, found) {
   el.innerHTML = `<p class="faint">Existing checkouts, worktrees or other directories where agents can start. When you pick up work, the best match for the story or PR (same repository, a branch for it) is suggested. Each path must be inside its environment's approved roots.</p>
     ${list.length ? `<ul class="ck-list">${list.map((c, i) => `<li>${checkoutLine(c)}<button class="btn small" type="button" data-ck-del="${i}">Remove</button></li>`).join('')}</ul>` : '<p class="faint">No checkouts saved yet.</p>'}
     <div class="line">${envs.filter((e) => (e.kind || 'local') === 'local').map((e) => `<button class="btn" type="button" data-ck-find="${esc(e.id)}">Find checkouts in ${esc(e.id)}</button>`).join(' ')}</div>
-    ${found ? (fresh.length ? `<h3>Found ${fresh.length}</h3><ul class="ck-list">${fresh.map((c, i) => `<li><label class="ck-pick"><input type="checkbox" data-ck-new="${i}" checked> ${checkoutLine(c)}</label></li>`).join('')}</ul>
+    ${found ? (fresh.length ? `<h3 data-open>Found ${fresh.length}</h3><ul class="ck-list">${fresh.map((c, i) => `<li><label class="ck-pick"><input type="checkbox" data-ck-new="${i}" checked> ${checkoutLine(c)}</label></li>`).join('')}</ul>
       <div class="line"><button class="btn primary" type="button" id="ck-add-found">Add selected</button></div>` : '<p class="faint">No new checkouts found.</p>') : ''}
-    <h3>Add by path</h3>
+    <details class="add"><summary>Add a checkout by path</summary>
     <form id="ck-form" class="form">
       <label for="ck-env">Environment</label><select id="ck-env">${envs.map((e) => `<option value="${esc(e.id)}">${esc(e.id)}${e.kind === 'ssh' ? ' (ssh)' : ''} — ${esc((e.roots || []).join(', '))}</option>`).join('')}</select>
       <label for="ck-path">Directory</label><input type="text" id="ck-path" class="mono" required placeholder="/home/me/code/repo">
       <label for="ck-label">Name (optional)</label><input type="text" id="ck-label">
-      <div class="full"><button class="btn" type="submit">Add checkout</button></div></form>`;
+      <div class="full"><button class="btn primary" type="submit">Add checkout</button></div></form></details>`;
   const save = async (next) => {
     try { await api('/api/checkouts', { checkouts: next.map(({ env, path, label, repo }) => ({ env, path, label, repo })) }); toast('Checkouts saved'); renderCheckouts(el, found); } catch (e) { toast(e.message, true); }
   };
@@ -1226,11 +1281,11 @@ function renderRemoteTab(el) {
         <button class="btn" data-env-edit="${esc(x.id)}">Edit</button>
         <button class="btn danger" data-env-del="${esc(x.id)}" data-env-ws="${esc(x.ws)}">Remove</button></div></div>`;
   }).join('');
-  el.innerHTML = `<h3>SSH hosts</h3>
+  el.innerHTML = `<h3>SSH hosts (${envs.length})</h3>
     <p class="faint">The dashboard runs <code>agent-workstream node</code> on the host through your <code>ssh</code> client: traffic is encrypted and authenticated by SSH, the host key must already be known (unless you choose accept-new), and agent and port forwarding stay off. ~/.ssh/config aliases, keys and ProxyJump apply. The node runs a fixed set of operations, not a shell.</p>
     <p class="faint"><strong>Nothing to install by hand.</strong> When you add a host, the dashboard copies agent-workstream to <code>~/.local/bin</code> on it, with the Agent SDK bridge (and Node.js, if the host has none), and updates them when this dashboard is updated. Only Claude Code must be installed and logged in on the host. Turn off <em>Install and update agent-workstream on the host automatically</em> to do this yourself with <code>agent-workstream remote setup &lt;host&gt;</code>.</p>
     ${rows || '<p class="faint">No SSH hosts yet.</p>'}
-    <h3>${editing ? 'Edit ' + esc(e.id) : 'Add an SSH host'}</h3>
+    <details class="add" id="env-add" ${editing ? 'open' : ''}><summary>${editing ? 'Edit ' + esc(e.id) : 'Add an SSH host'}</summary>
     <form id="env-form" class="form">
       <label for="e-ws">Workspace</label><select id="e-ws" ${editing ? 'disabled' : ''}>${S.boot.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === e.ws ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       <label for="e-id">Environment id</label><input type="text" id="e-id" class="mono" value="${esc(e.id)}" ${editing ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
@@ -1250,8 +1305,8 @@ function renderRemoteTab(el) {
       <label for="e-en">Enabled</label><input type="checkbox" id="e-en" ${e.enabled ? 'checked' : ''}>
       <div class="full line"><button class="btn primary" type="submit">${editing ? 'Save' : 'Add host'}</button>${editing ? ' <button class="btn" type="button" id="env-cancel">Cancel</button>' : ''}</div>
     </form>
-    <p class="faint">Least privilege: give the dashboard its own key and restrict it on the host in <code>~/.ssh/authorized_keys</code>, for example <code class="mono">restrict,command="~/.local/bin/agent-workstream node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA…</code>. The service has no ssh-agent by default; use a dedicated key or set SSH_AUTH_SOCK in its env file.</p>
-    <div id="peers-section"></div>`;
+    <p class="faint">Least privilege: give the dashboard its own key and restrict it on the host in <code>~/.ssh/authorized_keys</code>, for example <code class="mono">restrict,command="~/.local/bin/agent-workstream node --roots ~/src --hook-listen 127.0.0.1:7789" ssh-ed25519 AAAA…</code>. The service has no ssh-agent by default; use a dedicated key or set SSH_AUTH_SOCK in its env file.</p></details>
+    <div id="peers-section" class="sect-break"></div>`;
   $('#env-form').onsubmit = async (ev) => {
     ev.preventDefault();
     const v = (id) => $('#' + id).value.trim();
@@ -1269,6 +1324,7 @@ function renderRemoteTab(el) {
   };
   $('#env-cancel') && ($('#env-cancel').onclick = () => { S.editEnv = ''; again('remote'); });
   $$('[data-env-edit]', el).forEach((b) => { b.onclick = () => { S.editEnv = b.dataset.envEdit; again('remote'); }; });
+  if (editing) requestAnimationFrame(() => $('#env-add')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
   $$('[data-env-del]', el).forEach((b) => {
     b.onclick = async (ev) => {
       ev.stopPropagation();
@@ -1325,7 +1381,7 @@ async function renderPeers(el) {
       <span class="mono faint">${esc(pretty(g.fingerprint))}</span> <button class="small" data-grant-del="${esc(g.fingerprint)}">Revoke</button></li>`).join('');
   const ed = (p.peers || []).find((x) => x.id === S.editPeer) || null;
   const e = ed || { id: '', name: '', addr: '', fingerprint: '', enabled: true, workspace: '' };
-  el.innerHTML = `<h3>Other agent-workstream instances</h3>
+  el.innerHTML = `<h3>Other agent-workstream instances (${(p.peers || []).length})</h3>
     <p class="faint">Mirror the sessions of another agent-workstream instance (on another machine) and, if it allows, control them. The other instance stays in charge of its sessions and applies its own roots and checks. Traffic is mutual TLS 1.3, and both sides pin each other's certificate fingerprint, so no certificate authority is involved.</p>
     <dl class="kv"><dt>This instance</dt><dd class="mono">${p.fingerprint ? esc(p.pretty) : esc(p.error || 'no identity')}</dd>
       <dt>Peer listener</dt><dd>${p.listen ? `<span class="mono">${esc(p.listen)}</span>` : 'off. Start with <code>--peer-listen 0.0.0.0:7790</code> (or AGENT_WORKSTREAM_PEER_LISTEN in the env file) to let allowed instances connect here.'}</dd></dl>
@@ -1333,12 +1389,12 @@ async function renderPeers(el) {
     <p class="faint">Paired instances mirror each other: each dashboard shows the other's sessions and environments and, with control, can start and answer agents there. Pairing needs the 6-digit PIN the other instance shows.</p>
     <div id="pair-here" class="card"></div>
     <div class="card"><div class="line"><strong>Nearby</strong> <button class="btn small" type="button" id="nearby-scan">Scan</button></div><div id="nearby-list" aria-live="polite"><p class="faint">Scanning…</p></div>
-      <details><summary>Pair by address</summary><form id="pair-addr-form" class="form">
+      <details class="add"><summary>Pair by address</summary><form id="pair-addr-form" class="form">
         <label for="pa-addr">Address (host:port of its peer listener)</label><input type="text" id="pa-addr" class="mono" placeholder="box.local:7790" required>
         <div class="full"><button class="btn" type="submit">Pair…</button></div></form></details>
       <div id="pair-inline"></div></div>
-    <h4>Mirrored here</h4>${peerRows || '<p class="faint">None.</p>'}
-    <details ${ed ? 'open' : ''}><summary>Add an instance by fingerprint</summary>
+    <h4>Mirrored here (${(p.peers || []).length})</h4>${peerRows || '<p class="faint">None.</p>'}
+    <details class="add" ${ed ? 'open' : ''}><summary>${ed ? 'Edit ' + esc(ed.id) : 'Add an instance by fingerprint'}</summary>
     <form id="peer-form" class="form">
       <label for="p-id">Peer id</label><input type="text" id="p-id" class="mono" value="${esc(e.id)}" ${ed ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
       <label for="p-name">Name</label><input type="text" id="p-name" value="${esc(e.name)}">
@@ -1347,9 +1403,9 @@ async function renderPeers(el) {
       <label for="p-ws">Show its sessions in</label><select id="p-ws"><option value="">(by repository / path)</option>${S.boot.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === e.workspace ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       <label for="p-en">Enabled</label><input type="checkbox" id="p-en" ${e.enabled ? 'checked' : ''}>
       <div class="full line"><button class="btn primary" type="submit">${ed ? 'Save' : 'Add instance'}</button>${ed ? ' <button class="btn" type="button" id="peer-cancel">Cancel</button>' : ''}</div></form></details>
-    <h4>Allowed to connect here</h4>
+    <h4>Allowed to connect here (${(p.grants || []).length})</h4>
     <ul class="plain">${grantRows || '<li class="faint">No instance is allowed.</li>'}</ul>
-    <details><summary>Allow an instance by fingerprint</summary>
+    <details class="add"><summary>Allow an instance by fingerprint</summary>
     <form id="grant-form" class="form">
       <label for="g-name">Name</label><input type="text" id="g-name" required>
       <label for="g-fp">Its fingerprint</label><input type="text" id="g-fp" class="mono" required>
