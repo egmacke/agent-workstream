@@ -1,18 +1,5 @@
 # Changelog
 
-## [1.0.0](https://github.com/egmacke/agent-workstream/compare/v1.0.0...v1.0.0) (2026-12-08)
-
-
-### Features
-
-* discover instances on the local network and pair them with a PIN ([#21](https://github.com/egmacke/agent-workstream/issues/21)) ([ec54c48](https://github.com/egmacke/agent-workstream/commit/ec54c4877dd36ab8899c44bb85f9baf38a466d1a))
-* show started stories as focus steps and let skip put them on hold ([#22](https://github.com/egmacke/agent-workstream/issues/22)) ([de25ccf](https://github.com/egmacke/agent-workstream/commit/de25ccf17c3c98a6e203e1b9540855bc34298162))
-
-
-### Bug fixes
-
-* unpack the release archive in install.sh ([#19](https://github.com/egmacke/agent-workstream/issues/19)) ([0737f6a](https://github.com/egmacke/agent-workstream/commit/0737f6af6ee055c8822b87ab0d9a0044ad8f0d56))
-
 ## [1.0.0](https://github.com/egmacke/agent-workstream/compare/v0.1.0...v1.0.0) (2026-12-07)
 
 
