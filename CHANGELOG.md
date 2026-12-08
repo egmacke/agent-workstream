@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/egmacke/agent-workstream/compare/v1.1.0...v1.2.0) (2026-12-08)
+
+
+### Features
+
+* focus step menu and full cards in place ([#27](https://github.com/egmacke/agent-workstream/issues/27)) ([4d06de5](https://github.com/egmacke/agent-workstream/commit/4d06de51521dccfc1d8b6d738020e867f2b6a7eb))
+
 ## [1.1.0](https://github.com/egmacke/agent-workstream/compare/v1.0.0...v1.1.0) (2026-12-08)
 
 
