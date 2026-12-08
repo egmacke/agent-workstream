@@ -317,6 +317,12 @@ div.fx-stat { cursor: default; }
 .fx-acts .btn { padding: 5px 15px; font-size: 14px; }
 .fx-tags { display: flex; flex-wrap: wrap; gap: 8px 13px; align-items: center; }
 .fx-now { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+.fx-selnote { color: var(--muted); }
+.fx-row[data-fsel] { cursor: pointer; border-radius: 8px; }
+.fx-row[data-fsel]:hover .fx-title { color: var(--accent); }
+.fx-row[data-fsel]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.fx-step.sel.below { opacity: 1; }
+.fx-step.sel .fx-card { box-shadow: 0 0 0 1px var(--line); }
 .fx-tag { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: 1px 7.5px; border-radius: 4px; }
 .fx-tag.need { background: var(--warn-bg); color: var(--warn); } .fx-tag.blocked { background: var(--bad-bg); color: var(--bad); } .fx-tag.next { background: var(--ok-bg); color: var(--ok); }
 .fx-tag.skipped { background: var(--panel-2); color: var(--muted); }
