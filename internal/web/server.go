@@ -61,6 +61,8 @@ type Server struct {
 	stopOnce sync.Once
 	stop     chan struct{}
 	ui       uiBus
+	pairOnce sync.Once
+	pairing  pairState
 }
 
 // Stop ends long-lived event streams so a graceful shutdown is quick.
@@ -125,6 +127,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	get("/api/diagnostics", s.diagnostics)
 	get("/api/hooks/snippet", s.hookSnippet)
 	get("/api/peers", s.peersInfo)
+	get("/api/peers/nearby", s.nearby)
+	get("/api/peers/pairing", s.pairingInfo)
 	get("/api/update", s.updateStatus)
 	get("/api/item/actions", s.itemActions)
 	get("/api/oauth/github/status", s.githubLoginStatus)
@@ -176,6 +180,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/peers/test", s.testPeer)
 	post("/api/peer-grants", s.saveGrant)
 	post("/api/peer-grants/delete", s.deleteGrant)
+	post("/api/peers/pairing", s.setPairing)
+	post("/api/peers/pair", s.pairWith)
 	post("/api/hooks/install", s.hooksInstall)
 	post("/api/hooks/uninstall", s.hooksUninstall)
 	post("/api/demo/fail", s.demoFail)

@@ -737,3 +737,7 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 .fx-susp-t { display: flex; flex-direction: column; gap: 3px; white-space: normal; }
 .fx-susp-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-susp-r { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* pairing PIN */
+.pin { font-size: 2rem; letter-spacing: .25em; margin: .25rem 0; }
+.pin-input { font-size: 1.25rem; letter-spacing: .2em; width: 9ch; }

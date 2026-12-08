@@ -27,13 +27,18 @@ import (
 // secretMode is AGENT_WORKSTREAM_SECRETS (keyring, file or auto). Commands
 // run from a terminal fall back to the service's env file so they choose
 // the same store as the service.
-func secretMode(paths map[string]string) string {
-	if v, ok := os.LookupEnv("AGENT_WORKSTREAM_SECRETS"); ok {
+func secretMode(paths map[string]string) string { return serviceEnv(paths, "AGENT_WORKSTREAM_SECRETS") }
+
+// serviceEnv reads a variable from the environment, or else from the
+// service's env file, so commands run from a terminal see what the service
+// sees.
+func serviceEnv(paths map[string]string, key string) string {
+	if v, ok := os.LookupEnv(key); ok {
 		return v
 	}
 	b, _ := os.ReadFile(paths["env"])
 	for _, l := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "AGENT_WORKSTREAM_SECRETS="); ok {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), key+"="); ok {
 			return strings.Trim(v, `"'`)
 		}
 	}

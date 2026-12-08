@@ -3,7 +3,9 @@ module github.com/egmacke/agent-workstream
 go 1.27.1
 
 require (
+	filippo.io/edwards25519 v1.2.0
 	github.com/zalando/go-keyring v0.2.8
+	golang.org/x/net v0.63.0
 	golang.org/x/term v0.48.0
 	modernc.org/sqlite v1.64.0
 )

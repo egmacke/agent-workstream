@@ -1329,7 +1329,16 @@ async function renderPeers(el) {
     <p class="faint">Mirror the sessions of another agent-workstream instance (on another machine) and, if it allows, control them. The other instance stays in charge of its sessions and applies its own roots and checks. Traffic is mutual TLS 1.3, and both sides pin each other's certificate fingerprint, so no certificate authority is involved.</p>
     <dl class="kv"><dt>This instance</dt><dd class="mono">${p.fingerprint ? esc(p.pretty) : esc(p.error || 'no identity')}</dd>
       <dt>Peer listener</dt><dd>${p.listen ? `<span class="mono">${esc(p.listen)}</span>` : 'off. Start with <code>--peer-listen 0.0.0.0:7790</code> (or AGENT_WORKSTREAM_PEER_LISTEN in the env file) to let allowed instances connect here.'}</dd></dl>
+    <h4>Pair</h4>
+    <p class="faint">Paired instances mirror each other: each dashboard shows the other's sessions and environments and, with control, can start and answer agents there. Pairing needs the 6-digit PIN the other instance shows.</p>
+    <div id="pair-here" class="card"></div>
+    <div class="card"><div class="line"><strong>Nearby</strong> <button class="btn small" type="button" id="nearby-scan">Scan</button></div><div id="nearby-list" aria-live="polite"><p class="faint">Scanning…</p></div>
+      <details><summary>Pair by address</summary><form id="pair-addr-form" class="form">
+        <label for="pa-addr">Address (host:port of its peer listener)</label><input type="text" id="pa-addr" class="mono" placeholder="box.local:7790" required>
+        <div class="full"><button class="btn" type="submit">Pair…</button></div></form></details>
+      <div id="pair-inline"></div></div>
     <h4>Mirrored here</h4>${peerRows || '<p class="faint">None.</p>'}
+    <details ${ed ? 'open' : ''}><summary>Add an instance by fingerprint</summary>
     <form id="peer-form" class="form">
       <label for="p-id">Peer id</label><input type="text" id="p-id" class="mono" value="${esc(e.id)}" ${ed ? 'readonly' : ''} required pattern="[a-z0-9_-]+">
       <label for="p-name">Name</label><input type="text" id="p-name" value="${esc(e.name)}">
@@ -1337,16 +1346,21 @@ async function renderPeers(el) {
       <label for="p-fp">Its fingerprint (<code>agent-workstream peer id</code> there)</label><input type="text" id="p-fp" class="mono" value="${esc(pretty(e.fingerprint))}" required>
       <label for="p-ws">Show its sessions in</label><select id="p-ws"><option value="">(by repository / path)</option>${S.boot.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === e.workspace ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
       <label for="p-en">Enabled</label><input type="checkbox" id="p-en" ${e.enabled ? 'checked' : ''}>
-      <div class="full line"><button class="btn primary" type="submit">${ed ? 'Save' : 'Add instance'}</button>${ed ? ' <button class="btn" type="button" id="peer-cancel">Cancel</button>' : ''}</div></form>
+      <div class="full line"><button class="btn primary" type="submit">${ed ? 'Save' : 'Add instance'}</button>${ed ? ' <button class="btn" type="button" id="peer-cancel">Cancel</button>' : ''}</div></form></details>
     <h4>Allowed to connect here</h4>
     <ul class="plain">${grantRows || '<li class="faint">No instance is allowed.</li>'}</ul>
+    <details><summary>Allow an instance by fingerprint</summary>
     <form id="grant-form" class="form">
       <label for="g-name">Name</label><input type="text" id="g-name" required>
       <label for="g-fp">Its fingerprint</label><input type="text" id="g-fp" class="mono" required>
       <label for="g-ctl">Allow control</label><input type="checkbox" id="g-ctl">
       <p class="full faint">Read-only lets it see sessions, requests and transcripts. Control also lets it start and resume sessions in this instance's environments and roots, send messages, interrupt, and answer prompts.</p>
-      <div class="full"><button class="btn primary" type="submit">Allow</button></div></form>`;
+      <div class="full"><button class="btn primary" type="submit">Allow</button></div></form></details>`;
   const v = (id) => $('#' + id).value.trim();
+  renderPairHere($('#pair-here'), p);
+  scanNearby($('#nearby-list'));
+  $('#nearby-scan').onclick = () => scanNearby($('#nearby-list'));
+  $('#pair-addr-form').onsubmit = (ev) => { ev.preventDefault(); pairDialog({ name: v('pa-addr'), addr: v('pa-addr') }); };
   $('#peer-form').onsubmit = async (ev) => {
     ev.preventDefault();
     try {
@@ -1372,6 +1386,86 @@ async function renderPeers(el) {
       await reboot(); again('remote');
     };
   });
+}
+
+// "Allow pairing" on this instance: show a PIN for another instance to enter.
+async function renderPairHere(el, p) {
+  if (!el?.isConnected) return;
+  let st;
+  try { st = await api('/api/peers/pairing'); } catch (err) { el.innerHTML = `<p class="faint">${esc(err.message)}</p>`; return; }
+  if (!el.isConnected) return;
+  clearTimeout(S.pairPoll);
+  if (st.open) {
+    const left = Math.max(0, Math.round((new Date(st.until) - Date.now()) / 1000));
+    el.innerHTML = `<div class="line"><strong>Accepting pairing</strong> <span class="faint">for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}, ${st.attempts_left} attempt(s) left</span></div>
+      ${st.pin ? `<p>Enter this PIN on the other instance (Settings → Remote → Nearby → Pair…):</p><p class="pin mono" aria-label="PIN ${esc(st.pin.split('').join(' '))}">${esc(st.pin.slice(0, 3))} ${esc(st.pin.slice(3))}</p>` : '<p class="faint">The PIN is shown on this machine only (http://127.0.0.1).</p>'}
+      <p class="faint">The paired instance may ${st.control ? '<strong>view and control</strong>' : '<strong>view</strong>'} sessions here.</p>
+      <button class="btn" type="button" id="pair-close">Stop pairing</button>`;
+    $('#pair-close').onclick = guard(async () => { await api('/api/peers/pairing', { open: false }); renderPairHere(el, p); });
+    S.pairPoll = setTimeout(() => renderPairHere(el, p), 2000);
+    return;
+  }
+  if (st.last && Date.now() - new Date(st.last.at) < 60000 && S.pairSeen !== st.last.at) {
+    S.pairSeen = st.last.at;
+    toast('Paired with ' + st.last.name);
+    setTimeout(guard(async () => { await reboot(); again('remote'); }), 1000);
+  }
+  el.innerHTML = st.listen
+    ? `<div class="line"><strong>Pair this instance</strong></div>
+      <p class="faint">Shows a PIN for 5 minutes. Another instance enters it to pair; both then mirror each other.${st.network ? '' : ' This peer listener is on loopback only, so instances on other machines can reach it only through a tunnel.'}</p>
+      <label><input type="checkbox" id="pair-ctl" checked> The paired instance may control sessions here (start agents, send messages, answer prompts)</label>
+      <div class="line"><button class="btn primary" type="button" id="pair-open">Allow pairing</button></div>`
+    : `<p class="faint">Other instances cannot reach this one: the peer listener is off. Add <code>AGENT_WORKSTREAM_PEER_LISTEN=0.0.0.0:7790</code> to <code>~/.config/agent-workstream/env</code> and restart the service (or reinstall with <code>--peer</code>). You can still pair with an instance that shows a PIN; it is then mirrored here only.</p>`;
+  const open = $('#pair-open');
+  if (open) open.onclick = guard(async () => { await api('/api/peers/pairing', { open: true, control: $('#pair-ctl').checked }); renderPairHere(el, p); });
+}
+
+async function scanNearby(el) {
+  if (!el?.isConnected) return;
+  el.innerHTML = '<p class="faint">Scanning…</p>';
+  let r;
+  try { r = await api('/api/peers/nearby'); } catch (err) { if (el.isConnected) el.innerHTML = `<p class="faint">${esc(err.message)}</p>`; return; }
+  if (!el.isConnected) return;
+  const rows = r.found.map((f) => {
+    const state = f.mirrored && f.allowed ? '<span class="st ok">paired</span>' : f.mirrored ? '<span class="st ok">mirrored</span>' : f.allowed ? '<span class="basis">allowed here</span>' : '';
+    return `<li><strong>${esc(f.name)}</strong> <span class="mono faint">${esc(f.addr)}</span> <span class="faint">${esc(f.version || '')}</span> ${state}
+      ${f.pairing ? '<span class="st warn">accepting pairing</span>' : ''}
+      <button class="small" type="button" data-pair-addr="${esc(f.addr)}" data-pair-name="${esc(f.name)}">${f.mirrored ? 'Pair again…' : 'Pair…'}</button></li>`;
+  }).join('');
+  el.innerHTML = rows ? `<ul class="plain">${rows}</ul>`
+    : '<p class="faint">No other instances found. Instances appear when their peer listener is on a network address and multicast reaches this machine (on WSL, use mirrored networking). Otherwise pair by address.</p>';
+  $$('[data-pair-addr]', el).forEach((b) => { b.onclick = () => pairDialog({ name: b.dataset.pairName, addr: b.dataset.pairAddr }); });
+}
+
+// pairDialog asks for the PIN another instance shows, inside the Nearby card
+// (Settings is itself a dialog).
+function pairDialog(f) {
+  const el = $('#pair-inline');
+  if (!el) return;
+  el.innerHTML = `<form id="pair-form" class="form card">
+    <p class="full"><strong>Pair with ${esc(f.name)}</strong></p>
+    <p class="full faint">On ${esc(f.name)}, open Settings → Remote and choose <strong>Allow pairing</strong>. Enter the PIN it shows.</p>
+    <label for="pair-pin">PIN</label><input id="pair-pin" class="mono pin-input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required>
+    <label class="full"><input type="checkbox" id="pair-me-ctl" checked> ${esc(f.name)} may control sessions here (start agents, send messages, answer prompts)</label>
+    <div id="pair-out" class="full" aria-live="polite"></div>
+    <div class="full line"><button class="btn primary" type="submit">Pair</button> <button class="btn" type="button" id="pair-cancel">Cancel</button></div></form>`;
+  $('#pair-pin').focus();
+  $('#pair-cancel').onclick = () => { el.innerHTML = ''; };
+  $('#pair-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; if (btn) btn.disabled = true;
+    $('#pair-out').innerHTML = '<p class="faint">Pairing…</p>';
+    try {
+      const r = await api('/api/peers/pair', { addr: f.addr, pin: $('#pair-pin').value, control: $('#pair-me-ctl').checked });
+      toast('Paired with ' + r.name);
+      el.innerHTML = `<div class="card"><p><span class="st ok">paired</span> with <strong>${esc(r.name)}</strong>.</p><ul class="plain">
+        <li>Here: its sessions and environments are mirrored${r.control ? ' and you can control them' : ', read-only'}.</li>
+        <li>There: ${r.mirrored ? `this instance is mirrored${r.granted ? ' and can be controlled' : ', read-only'}` : 'this instance is not mirrored (its peer listener is not on a network address)'}.</li></ul></div>`;
+      setTimeout(guard(async () => { await reboot(); again('remote'); }), 2500);
+      return;
+    } catch (err) { $('#pair-out').innerHTML = `<span class="st bad">not paired</span> ${esc(err.message)}`; }
+    if (btn) btn.disabled = false;
+  };
 }
 
 function streamForm(s) {
