@@ -129,6 +129,9 @@ type FocusSuspended struct {
 	Title string    `json:"title"`
 	Until time.Time `json:"until"`
 	Hold  bool      `json:"hold,omitempty"` // on hold until resumed, not until a time
+	// Epic: a whole epic put aside; Stories counts my open stories in it.
+	Epic    bool `json:"epic,omitempty"`
+	Stories int  `json:"stories,omitempty"`
 }
 
 // FocusHoldUntil is the end time of work put on hold: it stays aside until
@@ -355,6 +358,12 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		prStory: map[string]string{}, used: map[string]bool{}, suspended: map[string]bool{}}
 
 	susp, _ := a.Store.Queue(FocusSuspendQueue)
+	// Epics put aside hide all my stories in them; each is listed once.
+	type heldEpic struct {
+		until   time.Time
+		stories int
+	}
+	held := map[string]*heldEpic{}
 	// My open stories, deduplicated across workspaces.
 	seen := map[string]bool{}
 	var stories []core.Item
@@ -370,10 +379,17 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 		if d.me[it.Workspace].Attribute("shortcut", it.Owners).Who == "me" {
 			// A suspended story is left out of my work, and of work in
 			// progress, until its time is up.
+			e := fc.epic(it.ID)
 			if until, ok := suspendedUntil(susp, it.ID, d.now); ok {
 				fc.suspended[it.ID] = true
 				r := fc.ref(it.ID)
 				f.Suspended = append(f.Suspended, suspendedEntry(it.ID, r.Ref, r.Title, until))
+			} else if until, ok := suspendedUntil(susp, e, d.now); ok {
+				fc.suspended[it.ID] = true
+				if held[e] == nil {
+					held[e] = &heldEpic{until: until}
+				}
+				held[e].stories++
 			} else {
 				fc.mine[it.ID] = true
 			}
@@ -1069,8 +1085,30 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 			}
 		}
 	}
+	for e, h := range held {
+		x := suspendedEntry(e, "", "No epic", h.until)
+		if it, ok := d.items[e]; ok {
+			x.Ref, x.Title = it.Ref, it.Title
+		}
+		x.Epic, x.Stories = true, h.stories
+		f.Suspended = append(f.Suspended, x)
+	}
 	f.Steps = []FocusStep{}
 	for _, st := range steps {
+		// A step only about epics put aside goes with them; one that also
+		// touches other epics stays, without the hidden ones.
+		if len(held) > 0 && len(st.Epics) > 0 {
+			kept := []string{}
+			for _, e := range st.Epics {
+				if held[e] == nil {
+					kept = append(kept, e)
+				}
+			}
+			if len(kept) == 0 {
+				continue
+			}
+			st.Epics = kept
+		}
 		// A step is suspended by its key, or when all its items are.
 		until, ok := suspendedUntil(susp, st.Key, d.now)
 		all := len(st.Items) > 0
@@ -1090,7 +1128,13 @@ func (a *App) BuildFocus(wsID string, unassigned bool) (*Focus, error) {
 	if f.Suspended == nil {
 		f.Suspended = []FocusSuspended{}
 	}
-	sort.SliceStable(f.Suspended, func(i, j int) bool { return f.Suspended[i].Until.Before(f.Suspended[j].Until) })
+	sort.SliceStable(f.Suspended, func(i, j int) bool {
+		x, y := f.Suspended[i], f.Suspended[j]
+		if !x.Until.Equal(y.Until) {
+			return x.Until.Before(y.Until)
+		}
+		return x.Title < y.Title
+	})
 	if f.Epics == nil {
 		f.Epics = []FocusEpic{}
 	}

@@ -162,7 +162,7 @@ function agentBadge(st) {
 
 function render() {
   const d = X.data, el = $('#focus-view');
-  if (!d.epics.length && !d.steps.length) {
+  if (!d.epics.length && !d.steps.length && !d.suspended?.length) {
     el.innerHTML = `<div class="flow-empty"><h2>Nothing assigned to you</h2><p class="faint">No open Shortcut stories are assigned to you in this workspace. Check your Shortcut owner name in Settings.</p></div>`;
     return;
   }
@@ -209,6 +209,7 @@ function render() {
       <div class="fx-nav-body" id="fx-nav-body">
       <div class="fx-nav-h"><span>Your priority</span><span class="faint"><span class="fx-dragword">drag or </span>use ↑ ↓</span></div>
       <ol class="fx-epics" aria-label="Epic priority">${d.epics.map(epicRow).join('')}</ol>
+      ${hiddenEpics(d)}
       <p class="fx-note faint">Blockers and new work follow this order. Fixing work already in flight always comes first.</p>
       <label class="fx-un"><input type="checkbox" data-unassigned ${X.unassigned ? 'checked' : ''}> Include unassigned stories in these epics</label>
       </div>
@@ -216,6 +217,7 @@ function render() {
     <section class="fx-main" aria-label="Focus">
       ${ep ? `<div class="fx-scope"><h2>${esc(ep.title)}</h2><span class="faint">${esc(ep.ref)} · ${ep.open} open · ${ep.counts.done} done</span><span class="fx-sp"></span>
         ${ep.id !== 'none' ? `<button type="button" class="btn" data-map="${esc(ep.id)}">Map</button>${C.safeURL(ep.url) ? `<a class="btn" href="${esc(ep.url)}" target="_blank" rel="noopener">Shortcut ↗</a>` : ''}` : ''}
+        <button type="button" class="btn" data-fhide="${esc(ep.id)}" title="${HIDE_TIP}">Hide epic</button>
         <button type="button" class="btn" data-epic="">All epics</button></div>` : ''}
       <div class="fx-stats" role="group" aria-label="Summary">${stats.join('')}</div>
       ${sessionStrip(d.sessions || [])}
@@ -250,8 +252,21 @@ function epicRow(e, i) {
         <button type="button" class="btn tiny" data-move="up" data-id="${esc(e.id)}" ${i === 0 ? 'disabled' : ''} aria-label="Raise priority of ${esc(e.title)}">↑</button>
         <button type="button" class="btn tiny" data-move="down" data-id="${esc(e.id)}" ${last ? 'disabled' : ''} aria-label="Lower priority of ${esc(e.title)}">↓</button>
         ${i > 0 ? `<button type="button" class="btn tiny" data-move="top" data-id="${esc(e.id)}" aria-label="Make ${esc(e.title)} primary focus">Make primary</button>` : ''}
+        <button type="button" class="btn tiny" data-fhide="${esc(e.id)}" title="${HIDE_TIP}" aria-label="Hide ${esc(e.title)}">Hide</button>
       </span>
     </div></li>`;
+}
+
+const HIDE_TIP = 'Hide all your stories in this epic from your focus, and from work in progress, until you show it again';
+
+// hiddenEpics: epics put on hold, each with a way back.
+function hiddenEpics(d) {
+  const list = (d.suspended || []).filter((x) => x.epic);
+  if (!list.length) return '';
+  return `<div class="fx-hidden"><div class="fx-nav-h"><span>Hidden</span><span class="fx-n">${list.length}</span></div>
+    <ul aria-label="Hidden epics">${list.map((x) => `<li><span class="fx-hidden-t"><span class="fx-epic-n">${esc(x.title)}</span>
+      <span class="faint">${x.stories} ${x.stories === 1 ? 'story' : 'stories'}</span></span>
+      <button type="button" class="btn tiny" data-fresume="${esc(JSON.stringify([x.id]))}" aria-label="Show ${esc(x.title)} again">Show</button></li>`).join('')}</ul></div>`;
 }
 
 function gateRow(s) {
@@ -344,11 +359,12 @@ function suspendedList(d) {
     groups.get(k).push(x);
   }
   const rows = [...groups.entries()].map(([k, xs]) => {
-    const title = labels[k] || (xs.length === 1 ? xs[0].title : `${xs.length} stories`);
+    const title = xs[0].epic ? `Epic: ${xs[0].title} (${xs[0].stories} ${xs[0].stories === 1 ? 'story' : 'stories'})`
+      : labels[k] || (xs.length === 1 ? xs[0].title : `${xs.length} stories`);
     const refs = xs.filter((x) => x.ref).map((x) => `<button type="button" class="chip mono" data-fitem="${esc(x.id)}" title="${esc(x.title)}">${esc(x.ref)}</button>`).join(' ');
     return `<li><span class="fx-susp-t"><span class="fx-susp-n">${esc(title)}</span>${refs ? `<span class="fx-susp-r">${refs}</span>` : ''}</span>
       ${xs[0].hold ? '<span class="faint">on hold</span>' : `<span class="faint" title="${esc(new Date(xs[0].until).toLocaleString())}">back in ${esc(until(xs[0].until))}</span>`}
-      <button type="button" class="btn tiny" data-fresume="${esc(JSON.stringify(xs.map((x) => x.id)))}">Resume now</button></li>`;
+      <button type="button" class="btn tiny" data-fresume="${esc(JSON.stringify(xs.map((x) => x.id)))}">${xs[0].epic ? 'Show again' : 'Resume now'}</button></li>`;
   });
   return `<details class="fx-susp"${X.suspOpen ? ' open' : ''}><summary>On hold and suspended <span class="fx-n">${groups.size}</span></summary><ul>${rows.join('')}</ul></details>`;
 }
@@ -399,7 +415,7 @@ function stepRow(st, n, now, below, last) {
 async function onClick(e) {
   const t = e.target;
   const step = (key) => X.data.steps.find((s) => s.key === key);
-  const b = t.closest('[data-epic],[data-fnav],[data-ffold],[data-fsuspend],[data-fresume],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned],[data-fsel]');
+  const b = t.closest('[data-epic],[data-fnav],[data-ffold],[data-fsuspend],[data-fresume],[data-fhide],[data-ffilter],[data-fact],[data-fdone],[data-fskip],[data-ffocus],[data-fitem],[data-fsess],[data-fsync],[data-move],[data-limit],[data-map],[data-unassigned],[data-fsel]');
   if (!b) {
     // Wide screens: a click on the epics sidebar's empty space (not an epic,
     // control or text you are selecting) collapses or expands it.
@@ -442,6 +458,17 @@ async function onClick(e) {
     render();
     $('#focus-view [data-fact]')?.focus();
     C.toast(ds.fdone ? 'Marked done. It comes back if anything changes.' : 'Moved to the end');
+    return;
+  }
+  if (ds.fhide) {
+    const name = ds.fhide === 'none' ? 'Stories with no epic' : epicName(ds.fhide);
+    try {
+      await C.api('/api/focus/suspend', { ids: [ds.fhide], for: 'hold' });
+      if (X.epic === ds.fhide) X.epic = '';
+      C.toast(`${name} hidden. Show it again from Hidden in the epics list.`);
+      await refreshFocus();
+      $('#focus-view [data-fact]')?.focus();
+    } catch (er) { C.toast(er.message, true); }
     return;
   }
   if (ds.fsuspend || ds.fresume) {
