@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.0](https://github.com/egmacke/agent-workstream/compare/v1.3.0...v1.4.0) (2026-12-09)
+
+
+### Features
+
+* log the GitHub CLI in for agents from the session panel ([#37](https://github.com/egmacke/agent-workstream/issues/37)) ([bbb82f7](https://github.com/egmacke/agent-workstream/commit/bbb82f74edaa099e7d36609adb09441a4718a67f))
+* render agent replies as markdown with highlighted code ([#35](https://github.com/egmacke/agent-workstream/issues/35)) ([5b3b285](https://github.com/egmacke/agent-workstream/commit/5b3b2854516d543a63567da2b09eb8021dd8881a))
+
 ## [1.3.0](https://github.com/egmacke/agent-workstream/compare/v1.2.1...v1.3.0) (2026-12-09)
 
 
