@@ -1,6 +1,7 @@
 // agent-workstream browser client. No framework, no build step.
 import { initFlow, showView, refresh as refreshFlowView, currentView } from './flow.js';
 import { toggleEpicsFold } from './focus.js';
+import { renderMarkdown } from './md.js';
 import { initAssistant, toggleAssistant, refreshAssistant, assistantOpen, focusInput as focusAssistant } from './assistant.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -740,8 +741,12 @@ async function saveRemoteControl(link) {
 }
 
 const CON_PS = { user: '›', subagent: '↳', tool: '·', request: '?', result: '■', error: '!' };
+// Claude's own words (replies, subagent replies, final results) are
+// markdown; prompts, tool calls and errors stay as typed.
+const CON_MD = new Set(['assistant', 'subagent', 'result']);
 function consoleLine(t) {
-  return `<div class="t ${esc(t.kind)}"${t.seq ? ` data-seq="${+t.seq}"` : ''}><span class="k" aria-label="${esc(t.kind)}">${esc(CON_PS[t.kind] || '')}</span><span class="x">${esc(t.text)}</span></div>`;
+  const md = CON_MD.has(t.kind);
+  return `<div class="t ${esc(t.kind)}"${t.seq ? ` data-seq="${+t.seq}"` : ''}><span class="k" aria-label="${esc(t.kind)}">${esc(CON_PS[t.kind] || '')}</span><span class="x${md ? ' md' : ''}">${md ? renderMarkdown(t.text) : esc(t.text)}</span></div>`;
 }
 
 function growInput(el) {
