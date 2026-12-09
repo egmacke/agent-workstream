@@ -847,3 +847,9 @@ details.add[open] > summary { margin-bottom: 10px; }
 .hl-add { color: #7fcf8f; background: #13261a; display: inline-block; min-width: 100%; }
 .hl-del { color: #ff7b72; background: #2a1517; display: inline-block; min-width: 100%; }
 .hl-hunk { color: #82aaff; } .hl-meta { color: #aab1bb; font-weight: 600; }
+
+/* GitHub CLI not logged in for the service: device login in the session panel. */
+.gh-note { border: 1px solid var(--warn); background: var(--warn-bg); border-radius: var(--r); padding: 9px 12px; margin: 0 0 12px; }
+.gh-note p { margin: 4px 0 8px; }
+.gh-note .gh-code { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.gh-note .gh-code code { font-size: 20px; letter-spacing: .08em; padding: 2px 10px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); user-select: all; }

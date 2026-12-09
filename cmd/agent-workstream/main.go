@@ -482,12 +482,19 @@ func doctor() int {
 	}
 	if _, err := exec.LookPath("gh"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := exec.CommandContext(ctx, "gh", "auth", "token").Run()
+		// Check what the service will see: it does not read shell profiles,
+		// so a GH_TOKEN exported there does not count.
+		c := exec.CommandContext(ctx, "gh", "auth", "token")
+		c.Env = withoutEnv(os.Environ(), "GH_TOKEN", "GITHUB_TOKEN")
+		err := c.Run()
 		cancel()
-		if err != nil && os.Getenv("GH_TOKEN") == "" {
-			warn("gh auth token", "no stored gh credential for the service; paste a GitHub token in Settings or run `gh auth login`")
-		} else {
+		switch {
+		case err == nil:
 			check("gh auth token", true, "available (value not shown)")
+		case os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "":
+			warn("gh auth token", "only in this shell's GH_TOKEN, which the service and its agents do not see; run `gh auth login` (or use Log in on a session's GitHub CLI notice in the dashboard)")
+		default:
+			warn("gh auth token", "no stored gh credential for the service; run `gh auth login`, use Log in in the dashboard, or paste a GitHub token in Settings")
 		}
 	} else {
 		warn("gh", "not on PATH; paste a GitHub token in Settings if you use GitHub")
@@ -496,4 +503,21 @@ func doctor() int {
 		return 1
 	}
 	return 0
+}
+
+// withoutEnv drops the named variables from an environment list.
+func withoutEnv(env []string, names ...string) []string {
+	out := env[:0:0]
+	for _, kv := range env {
+		keep := true
+		for _, n := range names {
+			if strings.HasPrefix(kv, n+"=") {
+				keep = false
+			}
+		}
+		if keep {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

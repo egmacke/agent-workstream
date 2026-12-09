@@ -153,6 +153,13 @@ func (a *App) ghToken() string {
 	return a.ghTok.tok
 }
 
+// ForgetGHToken drops the cached GitHub CLI token, after a login changes it.
+func (a *App) ForgetGHToken() {
+	a.ghTok.Lock()
+	a.ghTok.tok = ""
+	a.ghTok.Unlock()
+}
+
 // SyncNow runs one source for one workspace (no-op if already running).
 func (a *App) SyncNow(ctx context.Context, wsID, source string) error {
 	ws, ok := a.Store.Workspace(wsID)

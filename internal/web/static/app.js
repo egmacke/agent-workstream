@@ -555,6 +555,7 @@ async function openSession(id, push = true) {
   S.transcriptAfter = 0;
   showDrawer('Loading…');
   await refreshSession(true);
+  loadGh();
   if (push) setHash('session=' + encodeURIComponent(id));
 }
 
@@ -647,6 +648,7 @@ async function refreshSession(full = false) {
   $('#drawer-body').innerHTML = `
     <div class="sd-head">${sessionStatus(s)}${s.waiting_for ? ` <span>${esc(s.waiting_for)}</span>` : ''} <span class="mono faint sd-where" title="${esc(s.cwd)}">${esc(where || '')}</span> ${refs}${rcURL ? ` <a class="rc-open" href="${esc(rcURL)}" target="_blank" rel="noopener noreferrer" title="Continue this session in claude.ai/code or the Claude app">Remote Control ↗</a>` : ''}</div>
     ${rcPanel(rc, rcURL, ctl)}
+    ${ghNote(s)}
     <details class="sd-more" id="sd-more" ${S.sessionDetailsOpen ? 'open' : ''}><summary>Details</summary>
     <dl class="kv"><dt>Status</dt><dd>${sessionStatus(s)} ${basis(s.confidence)} <span class="faint">observed ${esc(ago(s.observed_at))} via ${esc(s.status_source || '?')}${s.raw_status ? ` (raw: ${esc(s.raw_status)})` : ''}</span></dd>
       <dt>Kind</dt><dd class="mono">${esc(s.kind)} · ${esc(s.provider)}</dd>
@@ -713,6 +715,66 @@ async function refreshSession(full = false) {
 
 const CHECK = /^(radio|checkbox)$/;
 const pendKey = (i) => [i.type, i.name, i.dataset.req, i.dataset.other, i.dataset.reason, CHECK.test(i.type) ? i.value : ''].join('\0');
+
+// ---------------------------------------------------------------- GitHub CLI login
+// Agents the dashboard starts on this host use the GitHub CLI login the
+// service sees, which is not the one a shell profile's GH_TOKEN gives a
+// terminal. When gh is installed but not logged in there, the session panel
+// says so and offers GitHub's device login: a code to enter in any browser.
+
+// Sessions that inherit the service's environment: started or resumed by
+// this dashboard, on a local environment.
+function usesServiceGh(s) {
+  if (!s || s.provider !== 'bridge' || String(s.id).startsWith('peer:')) return false;
+  for (const w of S.boot.workspaces || []) for (const e of w.environments || []) if (e.id === s.env) return (e.kind || 'local') !== 'ssh';
+  return true;
+}
+
+async function loadGh(fresh = false) {
+  try { S.gh = await api('/api/gh/status' + (fresh ? '?fresh=1' : '')); } catch { return; }
+  paintGh();
+}
+
+function paintGh() {
+  const el = $('#gh-note');
+  if (el) el.outerHTML = ghNote(S.ghFor || {});
+  const st = S.gh?.login?.state;
+  clearTimeout(S.ghPoll);
+  if (st === 'starting' || st === 'waiting') S.ghPoll = setTimeout(() => loadGh(true), 2000);
+  if (st === 'done' && S.ghDoneShown === false) {
+    S.ghDoneShown = true;
+    toast(`GitHub CLI logged in${S.gh.account ? ' as ' + S.gh.account : ''}. Ask the agent to try again.`);
+  }
+}
+
+function ghNote(s) {
+  S.ghFor = s;
+  const g = S.gh;
+  if (!g || !g.installed || !usesServiceGh(s)) return '<div id="gh-note" hidden></div>';
+  const f = g.login || {};
+  if (g.logged_in && f.state !== 'waiting') return '<div id="gh-note" hidden></div>';
+  let body;
+  if (f.state === 'waiting' && f.code) {
+    body = `<p>Enter this code at <a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${esc(f.url.replace(/^https:\/\//, ''))} ↗</a>, then approve. This waits until you do.</p>
+      <div class="gh-code"><code class="mono">${esc(f.code)}</code> <button class="small" type="button" data-copy="${esc(f.code)}">copy</button>
+      <a class="btn small primary" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">Open GitHub ↗</a>
+      <button class="small" type="button" id="gh-cancel">Cancel</button></div>`;
+  } else if (f.state === 'starting') {
+    body = '<p>Asking GitHub for a login code…</p>';
+  } else {
+    body = `<p>Agents on this host cannot use <code>gh</code>: it is not logged in for the dashboard's service${g.detail ? ` <span class="faint">(${esc(g.detail)})</span>` : ''}. A <code>GH_TOKEN</code> in your shell profile does not reach it.</p>
+      ${f.state === 'failed' ? `<p class="bad">Login failed: ${esc(f.error || 'unknown error')}</p>` : ''}
+      <div><button class="btn small primary" type="button" id="gh-login">Log in to GitHub</button> <button class="small" type="button" id="gh-recheck">Check again</button></div>`;
+  }
+  return `<div id="gh-note" class="gh-note" role="status"><strong>GitHub CLI</strong>${body}</div>`;
+}
+
+async function ghLogin() {
+  S.ghDoneShown = false;
+  try { S.gh = await api('/api/gh/login', {}); } catch (e) { toast(e.message, true); return; }
+  paintGh();
+  if (S.gh?.login?.state === 'waiting' && S.gh.login.code) navigator.clipboard?.writeText(S.gh.login.code).then(() => toast('Code copied'), () => {});
+}
 
 // rcPanel says how to reach the session from Remote Control (claude.ai/code
 // or the Claude app). Collapsed: one line until it is needed.
@@ -1955,6 +2017,9 @@ document.addEventListener('click', async (e) => {
   const link = t.closest('[data-link]');
   if (link) { try { await api('/api/links', JSON.parse(link.dataset.link)); toast('Saved'); await loadOverview(); S.drawer?.type === 'item' ? openItem(S.drawer.id, false) : refreshSession(true); } catch (er) { toast(er.message, true); } return; }
   if (t.closest('#rc-save')) { saveRemoteControl(); return; }
+  if (t.closest('#gh-login')) { ghLogin(); return; }
+  if (t.closest('#gh-recheck')) { loadGh(true); return; }
+  if (t.closest('#gh-cancel')) { try { await api('/api/gh/login/cancel', {}); } catch (er) { toast(er.message, true); } loadGh(true); return; }
   if (t.closest('#rc-clear')) { saveRemoteControl(''); return; }
   const copy = t.closest('[data-copy]');
   if (copy) { navigator.clipboard?.writeText(copy.dataset.copy).then(() => toast('Copied')); return; }

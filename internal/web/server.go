@@ -34,6 +34,7 @@ import (
 var staticFS embed.FS
 
 type Server struct {
+	gh        ghLogin // GitHub CLI login for this host
 	App       *app.App
 	Log       *slog.Logger
 	Addr      string // listen address actually bound
@@ -165,6 +166,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/sessions/start", s.sessionStart)
 	post("/api/sessions/send", s.sessionSend)
 	post("/api/sessions/rename", s.sessionRename)
+	get("/api/gh/status", s.ghStatusGet)
+	post("/api/gh/login", s.ghLoginStart)
+	post("/api/gh/login/cancel", s.ghLoginCancel)
 	post("/api/sessions/interrupt", s.sessionInterrupt)
 	post("/api/sessions/close", s.sessionClose)
 	post("/api/sessions/remote-control", s.sessionRemoteControl)
