@@ -797,3 +797,11 @@ details.add > summary::-webkit-details-marker { display: none; }
 details.add > summary::before { content: '+ '; }
 details.add[open] > summary::before { content: '− '; }
 details.add[open] > summary { margin-bottom: 10px; }
+
+/* Session name in the panel title, renamed in place. */
+#drawer-title .sd-name { cursor: text; }
+#drawer-title .sd-rename { font-size: 13px; opacity: .6; vertical-align: middle; }
+#drawer-title .sd-rename:hover, #drawer-title .sd-rename:focus-visible { opacity: 1; }
+.sd-rename-form { display: flex; gap: 6px; align-items: center; }
+.sd-rename-form input { flex: 1; min-width: 0; font: inherit; }
+

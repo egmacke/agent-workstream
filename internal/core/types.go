@@ -190,6 +190,7 @@ type Session struct {
 	ParentID      string          `json:"parent_id,omitempty"`
 	SessionID     string          `json:"session_id"` // Claude session UUID
 	Name          string          `json:"name"`
+	NamePinned    bool            `json:"name_pinned,omitempty"` // named in the dashboard; Claude's own titles do not replace it
 	Cwd           string          `json:"cwd"`
 	Repo          string          `json:"repo,omitempty"`
 	Branch        string          `json:"branch,omitempty"`

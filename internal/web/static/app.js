@@ -557,6 +557,47 @@ async function openSession(id, push = true) {
   if (push) setHash('session=' + encodeURIComponent(id));
 }
 
+// The session panel's title, with a rename button. Renaming only changes the
+// name (here and in Claude's session list); the agent keeps working.
+function sessionTitle(s) {
+  const h = $('#drawer-title');
+  if (h.querySelector('#sd-rename-in')) return; // being edited: leave it alone
+  const name = s.name || s.session_id || s.id;
+  const canRename = !s.id.startsWith('peer:') && s.kind !== 'subagent';
+  h.innerHTML = `<span class="sd-name" ${canRename ? 'title="Double-click or press F2 to rename"' : ''}>${esc(name)}</span>${canRename ? ' <button class="icon sd-rename" id="sd-rename" aria-label="Rename session (F2)" title="Rename session (F2)">✎</button>' : ''}`;
+  h.dataset.sid = s.id;
+  h.dataset.name = name;
+}
+
+function renameSession() {
+  const h = $('#drawer-title');
+  if (S.drawer?.type !== 'session' || !$('#sd-rename', h)) return;
+  const id = h.dataset.sid, old = h.dataset.name || '';
+  h.innerHTML = `<form id="sd-rename-form" class="sd-rename-form"><input type="text" id="sd-rename-in" maxlength="80" aria-label="Session name" value="${esc(old)}"><button class="btn primary small" type="submit">Save</button><button class="btn small" type="button" id="sd-rename-cancel">Cancel</button></form>`;
+  const input = $('#sd-rename-in', h);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    h.innerHTML = '';
+    let s = { id, name: old };
+    if (save && name && name !== old) {
+      try { s = await api('/api/sessions/rename', { id, name }); toast('Renamed'); } catch (e) { toast(e.message, true); }
+    }
+    sessionTitle(s);
+    if (save && name !== old) loadOverview();
+    // Back to typing for the agent, if the console is open.
+    ($('#composer-text') || $('#sd-rename'))?.focus();
+  };
+  $('#sd-rename-form', h).onsubmit = (e) => { e.preventDefault(); finish(true); };
+  $('#sd-rename-cancel', h).onclick = () => finish(false);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); } });
+  input.addEventListener('blur', () => setTimeout(() => { if (!h.contains(document.activeElement)) finish(true); }, 0));
+}
+
 async function refreshSession(full = false) {
   const id = S.drawer?.id;
   if (!id) return;
@@ -585,7 +626,7 @@ async function refreshSession(full = false) {
   const prevT = full ? '' : ($('#transcript')?.innerHTML || '');
   const rcDraft = $('#rc-link')?.value || '';
   const rcFocus = document.activeElement?.id === 'rc-link';
-  $('#drawer-title').textContent = s.name || s.session_id || s.id;
+  sessionTitle(s);
   const pending = d.requests.filter((r) => r.state === 'pending');
   const done = d.requests.filter((r) => r.state !== 'pending').slice(0, 8);
   // Overlapping refreshes can return the same entries; keep only ones newer than what is shown.
@@ -805,7 +846,7 @@ function reportUI() {
   const st = {
     view: currentView() === 'const' ? 'epic map' : 'focus', epic: ep ? decodeURIComponent(ep[1]) : undefined,
     workspace: S.ws, workspace_name: S.ws === 'all' ? 'All' : wsName(S.ws), workstream: S.stream || undefined,
-    panel: S.drawer ? { type: S.drawer.type, id: S.drawer.id, title: $('#drawer-title').textContent } : undefined,
+    panel: S.drawer ? { type: S.drawer.type, id: S.drawer.id, title: ($('#drawer-title .sd-name') || $('#drawer-title')).textContent } : undefined,
     dialog: $('#modal').hidden ? undefined : $('#modal-title').textContent,
     search: $('#search').value || undefined,
   };
@@ -1644,6 +1685,7 @@ function openNewSession(opts = {}) {
       <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}">
       </div>
       ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}
+      <label for="ns-name">Name</label><input type="text" id="ns-name" maxlength="80" value="${esc(opts.name || '')}" placeholder="${opts.resume ? 'Keep current name' : opts.link ? 'Default: the ticket’s ref and title' : 'Default: the prompt’s first line'}">
       <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>
       <label for="ns-mode">Permission mode</label><select id="ns-mode"><option value="auto" selected>auto (approve routine actions, ask about risky ones)</option><option value="default">default (ask for approvals)</option><option value="acceptEdits">acceptEdits</option><option value="plan">plan</option></select>
       <p class="full faint">Runs with your Claude settings and permission rules via the Agent SDK. Approvals Claude still needs (all of them outside auto mode) and questions appear here for an explicit decision. The directory must be inside the environment's approved roots.</p>
@@ -1670,7 +1712,7 @@ function openNewSession(opts = {}) {
     if (!cwd) { toast('Choose a checkout or enter a directory', true); return; }
     const sel = [...$('#ns-env').options].find((o) => o.value === env);
     try {
-      const s = await api('/api/sessions/start', { env, cwd, prompt: $('#ns-prompt').value, resume: opts.resume || '',
+      const s = await api('/api/sessions/start', { env, cwd, prompt: $('#ns-prompt').value, name: $('#ns-name').value.trim(), resume: opts.resume || '',
         permission_mode: $('#ns-mode').value, workspace: sel?.dataset.ws || '', link_item: opts.link || '' });
       closeModal();
       toast('Session starting');
@@ -1823,7 +1865,7 @@ document.addEventListener('click', async (e) => {
   const copy = t.closest('[data-copy]');
   if (copy) { navigator.clipboard?.writeText(copy.dataset.copy).then(() => toast('Copied')); return; }
   const start = t.closest('[data-start]');
-  if (start) { const { ref, title } = start.dataset; openNewSession({ link: start.dataset.start, prompt: ref ? `Work on ${ref}: ${title}` : '' }); return; }
+  if (start) { const { ref, title } = start.dataset; openNewSession({ link: start.dataset.start, prompt: ref ? `Work on ${ref}: ${title}` : '', name: ref ? `${ref} ${title}` : '' }); return; }
   const resume = t.closest('[data-resume]');
   if (resume) { openNewSession({ resume: resume.dataset.resume, cwd: resume.dataset.cwd }); return; }
   if (t.id === 'btn-link-session') { linkSession(); return; }
@@ -1887,6 +1929,8 @@ async function sessionAct(act) {
 
 $('#stream-select').addEventListener('change', (e) => selectWorkspace(S.ws, e.target.value));
 $('#drawer-close').onclick = closeDrawer;
+$('#drawer-title').addEventListener('click', (e) => { if (e.target.closest('#sd-rename')) renameSession(); });
+$('#drawer-title').addEventListener('dblclick', (e) => { if (e.target.closest('.sd-name')) renameSession(); });
 function setWide(on) {
   document.body.classList.toggle('drawer-wide', on);
   $('#drawer-wide').setAttribute('aria-pressed', on);
@@ -1910,6 +1954,7 @@ $('#search').addEventListener('keydown', (e) => {
 });
 $('#search').addEventListener('blur', () => setTimeout(closeSearch, 150));
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'F2' && S.drawer?.type === 'session' && $('#sd-rename')) { e.preventDefault(); renameSession(); return; }
   if (e.target.id === 'composer-text' && consoleKey(e)) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.key === 'Escape' && typing && e.target.closest('#drawer, #assistant')) { e.target.blur(); return; } // keep the panel and what was typed

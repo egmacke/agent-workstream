@@ -468,7 +468,7 @@ func (n *node) checkDir(cwd string, roots []string) (GitInfo, error) {
 	return LookupGit(cwd), nil
 }
 
-var bridgeOps = map[string]bool{"start": true, "send": true, "decide": true, "interrupt": true, "close": true, "list": true}
+var bridgeOps = map[string]bool{"start": true, "send": true, "decide": true, "interrupt": true, "close": true, "list": true, "rename": true}
 
 func (n *node) handleBridge(r nodeReq) {
 	cmd := r.Cmd
@@ -483,6 +483,9 @@ func (n *node) handleBridge(r nodeReq) {
 	// The dashboard never chooses binaries or environment variables here.
 	delete(cmd, "claudePath")
 	delete(cmd, "env")
+	if op == "rename" && r.Profile != "" {
+		cmd["env"] = map[string]string{"CLAUDE_CONFIG_DIR": expandHome(r.Profile)}
+	}
 	if op == "start" {
 		n.mu.Lock()
 		draining := n.draining
