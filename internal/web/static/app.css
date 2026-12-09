@@ -662,10 +662,10 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .update-btn { border: 1px solid var(--ok, #2e8540); color: var(--ok, #2e8540); background: var(--panel); border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
 .update-btn:hover { background: var(--ok, #2e8540); color: #fff; }
 .assistant-btn[aria-expanded="true"] { background: var(--accent); color: #fff; }
-.assistant { position: fixed; z-index: 16; background: var(--panel); display: flex; flex-direction: column; box-shadow: 0 0 24px rgb(0 0 0 / .1); }
-.as-dock-right .assistant { top: var(--top-h, 53px); right: 0; bottom: 0; width: var(--as-w); border-left: 1px solid var(--line); }
-.as-dock-left .assistant { top: var(--top-h, 53px); left: 0; bottom: 0; width: var(--as-w); border-right: 1px solid var(--line); }
-.as-dock-bottom .assistant { left: 0; right: 0; bottom: 0; height: var(--as-h); border-top: 1px solid var(--line); }
+.as-panel { position: fixed; z-index: 16; background: var(--panel); display: flex; flex-direction: column; box-shadow: 0 0 24px rgb(0 0 0 / .1); }
+.as-dock-right .as-panel { top: var(--top-h, 53px); right: 0; bottom: 0; width: var(--as-w); border-left: 1px solid var(--line); }
+.as-dock-left .as-panel { top: var(--top-h, 53px); left: 0; bottom: 0; width: var(--as-w); border-right: 1px solid var(--line); }
+.as-dock-bottom .as-panel { left: 0; right: 0; bottom: 0; height: var(--as-h); border-top: 1px solid var(--line); }
 body.assistant-open.as-dock-left main { margin-left: var(--as-w); }
 body.assistant-open.as-dock-right main { margin-right: var(--as-w); }
 body.assistant-open.as-dock-right.drawer-open main { margin-right: calc(var(--as-w) + min(560px, 46vw)); }
@@ -692,7 +692,7 @@ body.assistant-open.as-dock-bottom .drawer { bottom: var(--as-h); }
 .as-examples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .as-empty code { color: #8fb6ff; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
-  .as-dock-left .assistant, .as-dock-right .assistant, .as-dock-bottom .assistant { top: var(--top-h, 53px); left: 0; right: 0; bottom: 0; width: auto; height: auto; }
+  .as-dock-left .as-panel, .as-dock-right .as-panel, .as-dock-bottom .as-panel { top: var(--top-h, 53px); left: 0; right: 0; bottom: 0; width: auto; height: auto; }
   body.assistant-open main { margin-left: 0 !important; margin-right: 0 !important; padding-bottom: 0 !important; }
   .as-dock, .as-resize { display: none; }
 }
