@@ -261,3 +261,55 @@ func TestFocusInProgressStepsAndHold(t *testing.T) {
 		t.Fatalf("not resumed: %+v", h.Summary)
 	}
 }
+
+// Putting an epic on hold hides all my stories in it: its steps leave the
+// list, it leaves the epic sidebar and work in progress, and it is listed
+// once among what is on hold until it is resumed.
+func TestFocusHideEpic(t *testing.T) {
+	a := demoApp(t)
+	f, err := a.BuildFocus("synap-demo", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e FocusEpic
+	for _, x := range f.Epics {
+		if x.ID != noEpic && x.Steps > 0 && x.Open > e.Open {
+			e = x
+		}
+	}
+	if e.ID == "" {
+		t.Fatal("the demo has no epic with steps")
+	}
+	if err := a.SuspendFocus([]string{e.ID}, FocusHoldUntil); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := a.BuildFocus("synap-demo", false)
+	for _, x := range g.Epics {
+		if x.ID == e.ID {
+			t.Fatal("hidden epic still in the sidebar")
+		}
+	}
+	for _, s := range g.Steps {
+		for _, x := range s.Epics {
+			if x == e.ID {
+				t.Fatalf("step %q still lists the hidden epic", s.Title)
+			}
+		}
+	}
+	if len(g.Steps) >= len(f.Steps) {
+		t.Fatalf("steps %d, was %d", len(g.Steps), len(f.Steps))
+	}
+	if len(g.Suspended) != 1 || !g.Suspended[0].Epic || !g.Suspended[0].Hold || g.Suspended[0].ID != e.ID || g.Suspended[0].Stories != e.Open || g.Suspended[0].Title != e.Title {
+		t.Fatalf("suspended = %+v", g.Suspended)
+	}
+	if g.Summary.InFlightStory > f.Summary.InFlightStory || g.Summary.InFlight > f.Summary.InFlight {
+		t.Fatalf("hidden epic must leave WIP: %+v, was %+v", g.Summary, f.Summary)
+	}
+	if err := a.SuspendFocus([]string{e.ID}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := a.BuildFocus("synap-demo", false)
+	if len(h.Suspended) != 0 || len(h.Steps) != len(f.Steps) || len(h.Epics) != len(f.Epics) {
+		t.Fatalf("not resumed: %d steps, %d epics", len(h.Steps), len(h.Epics))
+	}
+}
