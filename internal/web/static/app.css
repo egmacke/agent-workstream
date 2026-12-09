@@ -805,3 +805,11 @@ details.add[open] > summary { margin-bottom: 10px; }
 .sd-rename-form { display: flex; gap: 6px; align-items: center; }
 .sd-rename-form input { flex: 1; min-width: 0; font: inherit; }
 
+/* Pending questions and approvals answered from the keyboard, like Claude's terminal prompt. */
+.request .opt { display: block; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+.request .opt:focus-within { background: var(--panel); box-shadow: inset 2px 0 0 var(--accent); }
+.request .opt:has(input:checked) { font-weight: 600; }
+.request kbd.kn { display: inline-block; min-width: 1.4em; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--faint); border: 1px solid var(--line); border-radius: 3px; margin: 0 4px; }
+.request .btn kbd.kn { color: inherit; border-color: currentColor; opacity: .7; margin: 0 4px 0 0; }
+.req-keys { font-size: 12px; margin-top: 6px; }
+@media (hover: none) { .req-keys, .request kbd.kn { display: none; } }
