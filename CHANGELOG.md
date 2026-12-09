@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.0](https://github.com/egmacke/agent-workstream/compare/v1.2.1...v1.3.0) (2026-12-09)
+
+
+### Features
+
+* answer agent questions and approvals from the keyboard ([ee93894](https://github.com/egmacke/agent-workstream/commit/ee9389407b16be6cbb9b9ec1d655e17509fc70e1))
+* hide all of an epic's stories from your focus ([#31](https://github.com/egmacke/agent-workstream/issues/31)) ([906dd40](https://github.com/egmacke/agent-workstream/commit/906dd40f0f12d067798afa057eeb70b4e35936e3))
+* name sessions after their ticket and rename them in place ([ee93894](https://github.com/egmacke/agent-workstream/commit/ee9389407b16be6cbb9b9ec1d655e17509fc70e1))
+
 ## [1.2.1](https://github.com/egmacke/agent-workstream/compare/v1.2.0...v1.2.1) (2026-12-09)
 
 
