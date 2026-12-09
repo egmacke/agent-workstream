@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/egmacke/agent-workstream/compare/v1.2.0...v1.2.1) (2026-12-09)
+
+
+### Bug fixes
+
+* stop agent messages in the session console showing as a fixed side panel ([#29](https://github.com/egmacke/agent-workstream/issues/29)) ([9111776](https://github.com/egmacke/agent-workstream/commit/9111776641f4ad2b0353271c1d45c0517c490fa0))
+
 ## [1.2.0](https://github.com/egmacke/agent-workstream/compare/v1.1.0...v1.2.0) (2026-12-08)
 
 
