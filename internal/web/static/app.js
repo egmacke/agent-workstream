@@ -557,6 +557,47 @@ async function openSession(id, push = true) {
   if (push) setHash('session=' + encodeURIComponent(id));
 }
 
+// The session panel's title, with a rename button. Renaming only changes the
+// name (here and in Claude's session list); the agent keeps working.
+function sessionTitle(s) {
+  const h = $('#drawer-title');
+  if (h.querySelector('#sd-rename-in')) return; // being edited: leave it alone
+  const name = s.name || s.session_id || s.id;
+  const canRename = !s.id.startsWith('peer:') && s.kind !== 'subagent';
+  h.innerHTML = `<span class="sd-name" ${canRename ? 'title="Double-click or press F2 to rename"' : ''}>${esc(name)}</span>${canRename ? ' <button class="icon sd-rename" id="sd-rename" aria-label="Rename session (F2)" title="Rename session (F2)">✎</button>' : ''}`;
+  h.dataset.sid = s.id;
+  h.dataset.name = name;
+}
+
+function renameSession() {
+  const h = $('#drawer-title');
+  if (S.drawer?.type !== 'session' || !$('#sd-rename', h)) return;
+  const id = h.dataset.sid, old = h.dataset.name || '';
+  h.innerHTML = `<form id="sd-rename-form" class="sd-rename-form"><input type="text" id="sd-rename-in" maxlength="80" aria-label="Session name" value="${esc(old)}"><button class="btn primary small" type="submit">Save</button><button class="btn small" type="button" id="sd-rename-cancel">Cancel</button></form>`;
+  const input = $('#sd-rename-in', h);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    h.innerHTML = '';
+    let s = { id, name: old };
+    if (save && name && name !== old) {
+      try { s = await api('/api/sessions/rename', { id, name }); toast('Renamed'); } catch (e) { toast(e.message, true); }
+    }
+    sessionTitle(s);
+    if (save && name !== old) loadOverview();
+    // Back to typing for the agent, if the console is open.
+    ($('#composer-text') || $('#sd-rename'))?.focus();
+  };
+  $('#sd-rename-form', h).onsubmit = (e) => { e.preventDefault(); finish(true); };
+  $('#sd-rename-cancel', h).onclick = () => finish(false);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); } });
+  input.addEventListener('blur', () => setTimeout(() => { if (!h.contains(document.activeElement)) finish(true); }, 0));
+}
+
 async function refreshSession(full = false) {
   const id = S.drawer?.id;
   if (!id) return;
@@ -585,7 +626,7 @@ async function refreshSession(full = false) {
   const prevT = full ? '' : ($('#transcript')?.innerHTML || '');
   const rcDraft = $('#rc-link')?.value || '';
   const rcFocus = document.activeElement?.id === 'rc-link';
-  $('#drawer-title').textContent = s.name || s.session_id || s.id;
+  sessionTitle(s);
   const pending = d.requests.filter((r) => r.state === 'pending');
   const done = d.requests.filter((r) => r.state !== 'pending').slice(0, 8);
   // Overlapping refreshes can return the same entries; keep only ones newer than what is shown.
@@ -656,6 +697,17 @@ async function refreshSession(full = false) {
     c2.oninput = () => growInput(c2);
     if (hadFocus) { c2.focus(); c2.setSelectionRange(caret[0], caret[1]); }
   }
+  // A new question or approval takes the keyboard, as in Claude's terminal,
+  // unless something is being typed (a draft message, a field elsewhere).
+  const card = pendingCard();
+  if (c2 && card) c2.placeholder = 'Claude is waiting on you above: ↑ to answer';
+  if (card && ctl && !pendFocus && card.dataset.req !== S.pendingFocused?.[s.id]) {
+    S.pendingFocused = { ...(S.pendingFocused || {}), [s.id]: card.dataset.req };
+    const a = document.activeElement;
+    const typingElsewhere = a && a !== c2 && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+    const outside = a && a !== document.body && !$('#drawer').contains(a);
+    if (!typingElsewhere && !outside && !draft) focusRequest(card);
+  }
 }
 
 const CHECK = /^(radio|checkbox)$/;
@@ -703,6 +755,8 @@ function consoleKey(e) {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sessionAct('send'); return true; }
   if (e.key === 'c' && e.ctrlKey && el.selectionStart === el.selectionEnd) { e.preventDefault(); sessionAct('interrupt'); return true; }
   if (e.key === 'Escape') { el.blur(); return true; }
+  // Claude is waiting on a question or approval: ↑ from an empty box goes there.
+  if (e.key === 'ArrowUp' && !el.value && focusRequest(pendingCard())) { e.preventDefault(); return true; }
   const up = e.key === 'ArrowUp' && !el.value.slice(0, el.selectionStart).includes('\n');
   const down = e.key === 'ArrowDown' && !el.value.slice(el.selectionEnd).includes('\n');
   if (!up && !down) return false;
@@ -735,17 +789,93 @@ function requestCard(r, controllable) {
   if (r.tool === 'AskUserQuestion') {
     const qs = (r.input && r.input.questions) || [];
     body = qs.map((q, qi) => `<fieldset><legend>${esc(q.header || 'Question')}: ${esc(q.question)}</legend>
-      ${(q.options || []).map((o, oi) => `<label><input type="${q.multiSelect ? 'checkbox' : 'radio'}" name="q-${esc(r.id)}-${qi}" value="${esc(o.label)}" data-question="${esc(q.question)}"> ${esc(o.label)} <span class="faint">${esc(o.description || '')}</span></label><br>`).join('')}
-      <label>Other: <input type="text" data-other="${esc(q.question)}" data-req="${esc(r.id)}"></label></fieldset>`).join('');
+      ${(q.options || []).map((o, oi) => `<label class="opt"><input type="${q.multiSelect ? 'checkbox' : 'radio'}" name="q-${esc(r.id)}-${qi}" value="${esc(o.label)}" data-question="${esc(q.question)}">${oi < 9 ? `<kbd class="kn" aria-hidden="true">${oi + 1}</kbd>` : ''} ${esc(o.label)} <span class="faint">${esc(o.description || '')}</span></label>`).join('')}
+      <label class="opt">Other: <input type="text" data-other="${esc(q.question)}" data-req="${esc(r.id)}"></label></fieldset>`).join('');
+    const multi = qs.length > 1 || qs.some((q) => q.multiSelect);
     return `<div class="request" data-req="${esc(r.id)}"><div class="line"><span class="st warn">question</span>${expires}</div>${body}
+      ${controllable ? `<div class="req-keys faint">↑↓ move · 1–9 pick · ${multi ? 'Space toggles · Enter next, then sends' : 'Enter answers'} · Esc back to the message box</div>` : ''}
       <div class="actions"><button class="btn primary" data-decide="answer" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Send answer</button>
       <button class="btn" data-decide="deny" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Decline</button><span class="outcome faint"></span></div></div>`;
   }
   return `<div class="request" data-req="${esc(r.id)}"><div class="line"><span class="st warn">approval</span><strong>${esc(r.tool)}</strong>${expires}</div>
     <pre>${esc(input)}</pre>
-    <div class="actions"><button class="btn primary" data-decide="allow" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Allow once</button>
-    <button class="btn danger" data-decide="deny" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}>Deny</button>
-    <input type="text" placeholder="Reason (optional, sent with deny)" data-reason="${esc(r.id)}"><span class="outcome faint"></span></div></div>`;
+    <div class="actions"><button class="btn primary" data-decide="allow" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}><kbd class="kn" aria-hidden="true">1</kbd> Allow once</button>
+    <button class="btn danger" data-decide="deny" data-req="${esc(r.id)}" ${controllable ? '' : 'disabled'}><kbd class="kn" aria-hidden="true">2</kbd> Deny</button>
+    <input type="text" placeholder="Reason (optional, sent with deny)" data-reason="${esc(r.id)}"><span class="outcome faint"></span></div>
+    ${controllable ? '<div class="req-keys faint">1 allow · 2 deny · arrows move · Enter in the reason box denies with it · Esc back to the message box</div>' : ''}</div>`;
+}
+
+// ---------------------------------------------------------------- answering from the keyboard
+// A pending question or approval works like Claude's terminal prompt: arrows
+// move between choices, digits pick, Enter confirms, Esc goes back to the
+// message box. Works wherever request cards show (session panel, assistant).
+const reqChoices = (card) => $$('input[data-question], input[data-other], [data-decide], input[data-reason]', card).filter((x) => !x.disabled && x.offsetParent);
+
+function focusRequest(card) {
+  const first = card && (card.querySelector('input[data-question]:checked') || reqChoices(card)[0]);
+  if (first) { first.focus({ preventScroll: true }); first.scrollIntoView({ block: 'nearest' }); }
+  return !!first;
+}
+
+// The first pending card in the open session panel.
+const pendingCard = () => $('#drawer .con-pending .request[data-req]');
+
+// Leaves the question el is in: on to the next question, else sends the
+// answer (or focuses the send button when nothing is chosen yet).
+function reqAdvance(card, el) {
+  const sets = $$('fieldset', card);
+  const next = sets[sets.indexOf(el.closest('fieldset')) + 1];
+  if (next) { $('input', next)?.focus(); return; }
+  const send = $('[data-decide="answer"]', card);
+  const answered = $$('input[data-question]:checked', card).length || $$('input[data-other]', card).some((i) => i.value.trim());
+  if (answered) send?.click(); else send?.focus();
+}
+
+function requestKey(e) {
+  const card = e.target.closest?.('.request[data-req]');
+  if (!card || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
+  const el = e.target, text = el.matches('input[type=text]');
+  if ($('[data-decide="answer"], [data-decide="allow"]', card)?.disabled) return false; // not controllable, or already sent
+  const list = reqChoices(card);
+  const move = (d) => {
+    e.preventDefault();
+    const n = list[(list.indexOf(el) + d + list.length) % list.length];
+    if (n) { n.focus(); n.scrollIntoView({ block: 'nearest' }); }
+    return true;
+  };
+  switch (e.key) {
+    case 'ArrowDown': return move(1);
+    case 'ArrowUp': return move(-1);
+    case 'ArrowRight': case 'ArrowLeft':
+      return el.matches('button') ? move(e.key === 'ArrowRight' ? 1 : -1) : false;
+    case 'Escape': {
+      e.preventDefault();
+      const c = card.closest('#assistant') ? $('#as-text') : $('#composer-text');
+      if (c) c.focus(); else el.blur();
+      return true;
+    }
+    case 'Enter':
+      if (el.matches('button')) return false; // native click
+      e.preventDefault();
+      if (el.dataset.reason !== undefined) { $('[data-decide="deny"]', card)?.click(); return true; }
+      if (el.type === 'radio') el.checked = true;
+      reqAdvance(card, el);
+      return true;
+  }
+  if (text || !/^[1-9]$/.test(e.key)) return false;
+  e.preventDefault();
+  const n = +e.key - 1;
+  if (!$('fieldset', card)) { // approval: 1 allow, 2 deny
+    $(`[data-decide="${['allow', 'deny'][n] || 'none'}"]`, card)?.click();
+    return true;
+  }
+  const opt = $$('input[data-question]', el.closest('fieldset') || $('fieldset', card))[n];
+  if (!opt) return true;
+  opt.focus();
+  if (opt.type === 'checkbox') { opt.checked = !opt.checked; return true; }
+  opt.checked = true;
+  reqAdvance(card, opt);
+  return true;
 }
 
 async function decide(btn) {
@@ -805,7 +935,7 @@ function reportUI() {
   const st = {
     view: currentView() === 'const' ? 'epic map' : 'focus', epic: ep ? decodeURIComponent(ep[1]) : undefined,
     workspace: S.ws, workspace_name: S.ws === 'all' ? 'All' : wsName(S.ws), workstream: S.stream || undefined,
-    panel: S.drawer ? { type: S.drawer.type, id: S.drawer.id, title: $('#drawer-title').textContent } : undefined,
+    panel: S.drawer ? { type: S.drawer.type, id: S.drawer.id, title: ($('#drawer-title .sd-name') || $('#drawer-title')).textContent } : undefined,
     dialog: $('#modal').hidden ? undefined : $('#modal-title').textContent,
     search: $('#search').value || undefined,
   };
@@ -1644,6 +1774,7 @@ function openNewSession(opts = {}) {
       <label for="ns-cwd">Working directory</label><input type="text" id="ns-cwd" class="mono" value="${esc(opts.cwd || (env0?.roots || [])[0] || '')}">
       </div>
       ${opts.resume ? `<label>Resume session</label><span class="mono">${esc(opts.resume)}</span>` : ''}
+      <label for="ns-name">Name</label><input type="text" id="ns-name" maxlength="80" value="${esc(opts.name || '')}" placeholder="${opts.resume ? 'Keep current name' : opts.link ? 'Default: the ticket’s ref and title' : 'Default: the prompt’s first line'}">
       <label for="ns-prompt">Prompt</label><textarea id="ns-prompt" ${opts.resume ? '' : 'required'} placeholder="${opts.resume ? 'Optional message to send on resume' : 'What should Claude do?'}">${esc(opts.prompt || '')}</textarea>
       <label for="ns-mode">Permission mode</label><select id="ns-mode"><option value="auto" selected>auto (approve routine actions, ask about risky ones)</option><option value="default">default (ask for approvals)</option><option value="acceptEdits">acceptEdits</option><option value="plan">plan</option></select>
       <p class="full faint">Runs with your Claude settings and permission rules via the Agent SDK. Approvals Claude still needs (all of them outside auto mode) and questions appear here for an explicit decision. The directory must be inside the environment's approved roots.</p>
@@ -1670,7 +1801,7 @@ function openNewSession(opts = {}) {
     if (!cwd) { toast('Choose a checkout or enter a directory', true); return; }
     const sel = [...$('#ns-env').options].find((o) => o.value === env);
     try {
-      const s = await api('/api/sessions/start', { env, cwd, prompt: $('#ns-prompt').value, resume: opts.resume || '',
+      const s = await api('/api/sessions/start', { env, cwd, prompt: $('#ns-prompt').value, name: $('#ns-name').value.trim(), resume: opts.resume || '',
         permission_mode: $('#ns-mode').value, workspace: sel?.dataset.ws || '', link_item: opts.link || '' });
       closeModal();
       toast('Session starting');
@@ -1823,7 +1954,7 @@ document.addEventListener('click', async (e) => {
   const copy = t.closest('[data-copy]');
   if (copy) { navigator.clipboard?.writeText(copy.dataset.copy).then(() => toast('Copied')); return; }
   const start = t.closest('[data-start]');
-  if (start) { const { ref, title } = start.dataset; openNewSession({ link: start.dataset.start, prompt: ref ? `Work on ${ref}: ${title}` : '' }); return; }
+  if (start) { const { ref, title } = start.dataset; openNewSession({ link: start.dataset.start, prompt: ref ? `Work on ${ref}: ${title}` : '', name: ref ? `${ref} ${title}` : '' }); return; }
   const resume = t.closest('[data-resume]');
   if (resume) { openNewSession({ resume: resume.dataset.resume, cwd: resume.dataset.cwd }); return; }
   if (t.id === 'btn-link-session') { linkSession(); return; }
@@ -1887,6 +2018,8 @@ async function sessionAct(act) {
 
 $('#stream-select').addEventListener('change', (e) => selectWorkspace(S.ws, e.target.value));
 $('#drawer-close').onclick = closeDrawer;
+$('#drawer-title').addEventListener('click', (e) => { if (e.target.closest('#sd-rename')) renameSession(); });
+$('#drawer-title').addEventListener('dblclick', (e) => { if (e.target.closest('.sd-name')) renameSession(); });
 function setWide(on) {
   document.body.classList.toggle('drawer-wide', on);
   $('#drawer-wide').setAttribute('aria-pressed', on);
@@ -1910,7 +2043,9 @@ $('#search').addEventListener('keydown', (e) => {
 });
 $('#search').addEventListener('blur', () => setTimeout(closeSearch, 150));
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'F2' && S.drawer?.type === 'session' && $('#sd-rename')) { e.preventDefault(); renameSession(); return; }
   if (e.target.id === 'composer-text' && consoleKey(e)) return;
+  if (requestKey(e)) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.key === 'Escape' && typing && e.target.closest('#drawer, #assistant')) { e.target.blur(); return; } // keep the panel and what was typed
   if (e.key === 'Escape') { if (!$('#agents-pop').hidden) { toggleAgents(false); $('#btn-agents').focus(); } else if (!$('#modal').hidden) closeModal(); else if (S.drawer) closeDrawer(); return; }

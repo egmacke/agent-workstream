@@ -164,6 +164,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	post("/api/claude/refresh", s.claudeRefresh)
 	post("/api/sessions/start", s.sessionStart)
 	post("/api/sessions/send", s.sessionSend)
+	post("/api/sessions/rename", s.sessionRename)
 	post("/api/sessions/interrupt", s.sessionInterrupt)
 	post("/api/sessions/close", s.sessionClose)
 	post("/api/sessions/remote-control", s.sessionRemoteControl)
@@ -835,6 +836,20 @@ func (s *Server) sessionStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, err := s.App.Claude.Start(o)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, sess)
+}
+
+func (s *Server) sessionRename(w http.ResponseWriter, r *http.Request) {
+	var b struct{ ID, Name string }
+	if err := decode(r, &b); err != nil {
+		fail(w, err)
+		return
+	}
+	sess, err := s.App.Claude.Rename(b.ID, b.Name)
 	if err != nil {
 		fail(w, err)
 		return

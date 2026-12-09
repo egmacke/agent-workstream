@@ -712,7 +712,7 @@ func (m *Manager) observeAgent(env core.Environment, e agentEntry, now time.Time
 		s.Kind = e.Kind
 	}
 	s.SessionID = e.SessionID
-	if e.Name != "" {
+	if e.Name != "" && !s.NamePinned {
 		s.Name = e.Name
 	}
 	s.Cwd, s.PID = e.Cwd, e.PID
@@ -897,7 +897,9 @@ func (m *Manager) ingestHistory(env core.Environment, entries []HistoryEntry) {
 		if env.Kind == "ssh" {
 			s.Env = env.ID
 		}
-		s.Name = Truncate(firstNonEmpty(h.CustomTitle, h.Summary), 120)
+		if !s.NamePinned || s.Name == "" {
+			s.Name = Truncate(firstNonEmpty(h.CustomTitle, h.Summary), 120)
+		}
 		s.Cwd, s.Branch = h.Cwd, h.GitBranch
 		s.LastActivity = time.UnixMilli(h.LastModified)
 		if !exists {
@@ -1124,7 +1126,7 @@ func (m *Manager) recordHook(src hookSource, ev HookEvent, remoteControlID strin
 			s.Repo, s.Branch, s.Worktree = g.Repo, g.Branch, g.Worktree
 		}
 	}
-	if ev.SessionTitle != "" {
+	if ev.SessionTitle != "" && !s.NamePinned {
 		s.Name = ev.SessionTitle
 	}
 	if remoteControlID != "" && !strings.ContainsAny(remoteControlID, "/?#") {
@@ -1259,6 +1261,9 @@ type StartOpts struct {
 	Model          string `json:"model"`
 	Workspace      string `json:"workspace"`
 	LinkItem       string `json:"link_item"`
+	// Name titles the session. Empty: taken from the linked ticket, else the
+	// prompt's first line; a resume keeps the session's current name.
+	Name string `json:"name"`
 	// Set only by StartAssistant (never from a request body): the dashboard's
 	// own assistant runs in its own directory with extra bridge options.
 	assistant bool
@@ -1359,8 +1364,13 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 		placeholder = m.idFor(env, o.Resume)
 	}
 	prev, _ := m.st.Session(placeholder)
+	name := m.sessionName(o)
+	pinned := name != "" || prev.NamePinned
+	if name == "" {
+		name = prev.Name
+	}
 	s := core.Session{ID: placeholder, Provider: "bridge", Host: m.hostFor(env), Env: env.ID, Profile: env.Profile, Kind: "app",
-		SessionID: o.Resume, Name: firstNonEmpty(prev.Name, Truncate(o.Prompt, 80)), Cwd: o.Cwd, Repo: g.Repo, Branch: g.Branch, Worktree: g.Worktree,
+		SessionID: o.Resume, Name: name, NamePinned: pinned, Cwd: o.Cwd, Repo: g.Repo, Branch: g.Branch, Worktree: g.Worktree,
 		Status: core.SRunning, RawStatus: "starting", StatusSource: "agent-sdk", ObservedAt: time.Now(), StartedAt: time.Now(), LastActivity: time.Now(),
 		Controllable: true, Workspace: o.Workspace}
 	m.mu.Lock()
@@ -1377,6 +1387,10 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 	cmd := map[string]any{"op": "start", "key": key, "cwd": o.Cwd, "prompt": o.Prompt}
 	if o.Resume != "" {
 		cmd["resume"] = o.Resume
+	}
+	if name != "" && (o.Resume == "" || name != prev.Name) {
+		// New sessions take it as their title; a resume renames the session.
+		cmd["title"] = name
 	}
 	if o.PermissionMode != "" {
 		cmd["permissionMode"] = o.PermissionMode
@@ -1407,6 +1421,77 @@ func (m *Manager) Start(o StartOpts) (core.Session, error) {
 	m.st.Audit("session.start", fmt.Sprintf("%s env=%s cwd=%s resume=%s", placeholder, env.ID, o.Cwd, o.Resume))
 	if o.LinkItem != "" {
 		_ = m.st.SetManualLink(o.Workspace, core.Link{Src: o.LinkItem, Dst: placeholder, Kind: core.LinkSession, Evidence: "started from dashboard"}, core.OriginManual)
+	}
+	m.Notify()
+	return s, nil
+}
+
+// sessionName is the name a session starts with: the one asked for, else
+// the linked ticket's ref and title, else the prompt's first line. A resume
+// without a name asked for keeps its current name (empty here).
+func (m *Manager) sessionName(o StartOpts) string {
+	if n := cleanName(o.Name); n != "" {
+		return n
+	}
+	if o.Resume != "" {
+		return ""
+	}
+	if o.LinkItem != "" {
+		if it, ok := m.st.Item(o.LinkItem); ok && it.Title != "" {
+			return cleanName(strings.TrimSpace(it.Ref + " " + it.Title))
+		}
+	}
+	return cleanName(o.Prompt)
+}
+
+// cleanName keeps a name's first non-blank line, trimmed to 80 characters.
+func cleanName(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.Join(strings.Fields(l), " "); l != "" {
+			return Truncate(l, 80)
+		}
+	}
+	return ""
+}
+
+// Rename names a session in the dashboard and in Claude's own session file
+// (as /rename does), without touching the conversation. The name sticks:
+// titles Claude reports later do not replace it.
+func (m *Manager) Rename(id, name string) (core.Session, error) {
+	name = cleanName(name)
+	if name == "" {
+		return core.Session{}, fmt.Errorf("%w: name required", ErrNotAllowed)
+	}
+	id = m.Resolve(id)
+	if IsPeerID(id) {
+		return core.Session{}, fmt.Errorf("%w: rename a peer's session on that peer's dashboard", ErrUnsupported)
+	}
+	s, ok := m.st.Session(id)
+	if !ok {
+		return core.Session{}, fmt.Errorf("%w: no such session", ErrNotAllowed)
+	}
+	s.Name, s.NamePinned = name, true
+	if err := m.st.SaveSession(s); err != nil {
+		return s, err
+	}
+	m.st.Audit("session.rename", id)
+	if s.SessionID != "" && s.Provider != "demo" && s.Kind != "subagent" && s.Kind != "cloud" {
+		cmd := map[string]any{"op": "rename", "sessionId": s.SessionID, "title": name, "cwd": s.Cwd}
+		var err error
+		if env, ok := m.envByID(s.Env); ok && env.Kind == "ssh" {
+			if r := m.runner(env); r != nil {
+				err = r.Send(cmd, env.Profile, env.Roots)
+			}
+		} else {
+			if env.Profile != "" {
+				cmd["env"] = map[string]string{"CLAUDE_CONFIG_DIR": expandHome(env.Profile)}
+			}
+			err = m.bridge.Send(cmd)
+		}
+		if err != nil {
+			// The dashboard name is saved; only Claude's own copy is behind.
+			m.st.Audit("session.rename.claude", fmt.Sprintf("%s: %v", id, err))
+		}
 	}
 	m.Notify()
 	return s, nil

@@ -114,7 +114,7 @@ func (d *demoDriver) start(o StartOpts) (core.Session, error) {
 	d.mu.Unlock()
 	native := fmt.Sprintf("demo-new-%d", n)
 	id := "demo:" + d.m.cfg.Host + ":" + native
-	s := core.Session{ID: id, Provider: "demo", Host: "demo-host", Env: demoEnv, Kind: "app", SessionID: native, Name: Truncate(o.Prompt, 80),
+	s := core.Session{ID: id, Provider: "demo", Host: "demo-host", Env: demoEnv, Kind: "app", SessionID: native, Name: d.m.sessionName(o), NamePinned: true,
 		Cwd: o.Cwd, Status: core.SRunning, StatusSource: "demo simulator", ObservedAt: time.Now(), StartedAt: time.Now(), LastActivity: time.Now(),
 		Controllable: true, Workspace: o.Workspace}
 	_ = d.m.st.SaveSession(s)

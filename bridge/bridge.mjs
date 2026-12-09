@@ -4,8 +4,9 @@
 // Code sessions through the official Claude Agent SDK and speaks
 // newline-delimited JSON on stdin/stdout:
 //
-//   in : {op:"start", key, cwd, prompt, resume?, permissionMode?, model?, env?,
+//   in : {op:"start", key, cwd, prompt, resume?, title?, permissionMode?, model?, env?,
 //         mcpServers?, appendSystemPrompt?, allowedTools?}
+//        {op:"rename", sessionId, title, cwd?, env?}   (as /rename; no reply)
 //        {op:"send", key, text}
 //        {op:"decide", key, requestId, behavior:"allow"|"deny", message?, updatedInput?}
 //        {op:"interrupt", key}
@@ -26,7 +27,7 @@
 // forwarded to the dashboard and waits for an explicit decision. Claude's
 // configured permission rules (settingSources) still apply before a prompt
 // reaches canUseTool.
-import { query, listSessions } from '@anthropic-ai/claude-agent-sdk';
+import { query, listSessions, renameSession } from '@anthropic-ai/claude-agent-sdk';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -109,6 +110,9 @@ async function start(cmd) {
     stderr: () => {},
   };
   if (cmd.resume) options.resume = cmd.resume;
+  // A new session takes the title; a resumed one keeps its stored title, so
+  // it is renamed once it starts.
+  if (cmd.title && !cmd.resume) options.title = cmd.title;
   if (cmd.permissionMode) options.permissionMode = cmd.permissionMode;
   if (cmd.model) options.model = cmd.model;
   if (cmd.claudePath) options.pathToClaudeCodeExecutable = cmd.claudePath;
@@ -125,6 +129,7 @@ async function start(cmd) {
     for await (const m of q) {
       if (m.type === 'system' && m.subtype === 'init') {
         out({ ev: 'started', key, sessionId: m.session_id, cwd: m.cwd, model: m.model, claudeVersion: m.claude_code_version, permissionMode: m.permissionMode });
+        if (cmd.title && cmd.resume) rename({ sessionId: m.session_id, title: cmd.title, cwd: cmd.cwd, env: cmd.env });
       } else if (m.type === 'system' && m.subtype === 'session_state_changed') {
         out({ ev: 'state', key, state: m.state });
       } else if (m.type === 'assistant') {
@@ -175,6 +180,24 @@ async function list(cmd) {
   }
 }
 
+// renameSession reads CLAUDE_CONFIG_DIR from this process, so renames run
+// one at a time with the session's profile swapped in.
+let renames = Promise.resolve();
+function rename(cmd) {
+  if (!cmd.sessionId || !cmd.title) return;
+  renames = renames.then(async () => {
+    const had = Object.prototype.hasOwnProperty.call(process.env, 'CLAUDE_CONFIG_DIR');
+    const old = process.env.CLAUDE_CONFIG_DIR;
+    if (cmd.env?.CLAUDE_CONFIG_DIR) process.env.CLAUDE_CONFIG_DIR = cmd.env.CLAUDE_CONFIG_DIR;
+    try {
+      await renameSession(cmd.sessionId, cmd.title, cmd.cwd ? { dir: cmd.cwd } : undefined)
+        .catch(() => renameSession(cmd.sessionId, cmd.title));
+    } catch { /* the dashboard keeps its own name either way */ } finally {
+      if (had) process.env.CLAUDE_CONFIG_DIR = old; else delete process.env.CLAUDE_CONFIG_DIR;
+    }
+  });
+}
+
 const rl = createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   let cmd;
@@ -191,6 +214,7 @@ rl.on('line', (line) => {
     case 'interrupt': s?.q?.interrupt().catch(() => {}); break;
     case 'close': s?.input.close(); break;
     case 'list': list(cmd); break;
+    case 'rename': rename(cmd); break;
   }
 });
 rl.on('close', () => {

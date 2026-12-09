@@ -156,13 +156,20 @@ var tools = []tool{
 		Description: "Start a Claude Code session the dashboard controls, in a directory inside an environment's allowed roots (see checkouts and environments). Link it to a ticket with link_item.",
 		Params: []param{{Name: "cwd", Type: "string", Desc: "Working directory", Required: true}, {Name: "prompt", Type: "string", Desc: "Task for the agent", Required: true},
 			{Name: "env", Type: "string", Desc: "Environment id (default local)"}, {Name: "link_item", Type: "string", Desc: "Item id to link the session to"},
+			{Name: "name", Type: "string", Desc: "Short session name; default: the linked ticket's ref and title, else the prompt's first line"},
 			{Name: "workspace", Type: "string", Desc: "Workspace id of the linked item"},
 			{Name: "permission_mode", Type: "string", Desc: "Default auto", Enum: []string{"auto", "default", "acceptEdits", "plan"}},
 			{Name: "model", Type: "string", Desc: "Model alias or id; omit for the user's default"}},
 		Run: func(ctx context.Context, s *Server, a args) (string, error) {
-			b := map[string]any{"env": firstOr(a.str("env"), "local"), "cwd": a.str("cwd"), "prompt": a.str("prompt"), "link_item": a.str("link_item"),
+			b := map[string]any{"env": firstOr(a.str("env"), "local"), "cwd": a.str("cwd"), "prompt": a.str("prompt"), "link_item": a.str("link_item"), "name": a.str("name"),
 				"workspace": a.str("workspace"), "permission_mode": firstOr(a.str("permission_mode"), "auto"), "model": a.str("model")}
 			return s.post(ctx, "/api/sessions/start", b)
+		}},
+	{Name: "rename_agent", Title: "Rename an agent",
+		Description: "Rename a session in the dashboard and in Claude's own session list (as /rename does). Does not interrupt the agent.",
+		Params:      []param{idParam("Session id"), {Name: "name", Type: "string", Desc: "New name", Required: true}},
+		Run: func(ctx context.Context, s *Server, a args) (string, error) {
+			return s.post(ctx, "/api/sessions/rename", map[string]any{"id": a.str("id"), "name": a.str("name")})
 		}},
 	{Name: "message_agent", Title: "Message an agent",
 		Description: "Send a follow-up message to a session the dashboard controls.",
