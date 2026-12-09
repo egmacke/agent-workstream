@@ -12,7 +12,7 @@ export function initAssistant(ctx) {
   C = ctx;
   const el = document.createElement('aside');
   el.id = 'assistant';
-  el.className = 'assistant';
+  el.className = 'as-panel';
   el.hidden = true;
   el.setAttribute('aria-label', 'Claude assistant');
   el.innerHTML = `
